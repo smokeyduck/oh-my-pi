@@ -7,7 +7,7 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import path from "node:path";
-import { $env, prompt, Snowflake } from "@oh-my-pi/pi-utils";
+import { prompt, Snowflake } from "@oh-my-pi/pi-utils";
 import { shortenPath } from "../utils/render-utils";
 import { modelKind } from "@oh-my-pi/pi-catalog/types";
 import {
@@ -39,6 +39,7 @@ import { AgentRegistry, MAIN_AGENT_ID } from "../registry/agent-registry";
 import { journalCompletion } from "../session/model-usage-journal";
 import { AUTO_THINKING, type TaskEffort } from "../thinking/levels";
 import type { ToolSession } from "../tools";
+import { owningSessionId } from "../tools/session-id";
 import { isIrcEnabled } from "../irc/messaging";
 import { buildOutputValidator } from "../tools/output-schema-validator";
 import { trackLateCleanup } from "../utils/late-cleanup";
@@ -60,8 +61,9 @@ import {
 import { generateTaskName, sanitizeAgentId } from "./name-generator";
 import { AgentOutputManager } from "./output-manager";
 import { ovnfsWorkspace } from "./ovnfs";
-import { resolveSpawnPolicy } from "./spawn-policy";
-import { type AgentDefinition, canSpawnAtDepth } from "./types";
+import { type JudgedModelRoute, judgeSubagentModelRoute } from "./judge-routing";
+import { resolveSpawnPolicy, spawnDenial } from "./spawn-policy";
+import type { AgentDefinition } from "./types";
 import type {
 	AgentProgress,
 	SingleResult,
@@ -82,8 +84,8 @@ import {
 	cfgTaskIsolationApply,
 	cfgTaskIsolationEnabled,
 	cfgTaskIsolationMerge,
-	cfgTaskMaxRecursionDepth,
 	cfgTaskPerCallModel,
+	isTaskJudgeRoutingEnabled,
 	ovnfsCommand,
 	perCallModelEnabled,
 } from "./settings";
@@ -211,6 +213,9 @@ export interface EffectiveSubagentPolicy {
 	preferHealthyModel?: boolean;
 	/** Extension routing note explaining a `before_subagent_spawn` model replacement. */
 	modelRoute?: string;
+	/** Whether the resolved policy leaves the initial model open to native Judge routing. */
+	allowJudgeModelRouting?: boolean;
+	judgedModelRoute?: JudgedModelRoute;
 	/** Exact-name `task.agentServiceTierOverrides` entry for this agent, applied after model resolution. */
 	serviceTierOverride?: ServiceTierInheritSettingValue;
 	/** Exact-name entry normalized to both child compaction threshold fields. */
@@ -344,31 +349,6 @@ function assertPlanControlsAllowed(request: StructuredSubagentRequest, planMode:
 		throw new StructuredSubagentError(
 			"preflight",
 			"Subagent isolation, apply, and merge controls are unavailable in plan mode.",
-		);
-	}
-}
-
-function assertDepthAndSpawnAllowed(request: StructuredSubagentRequest, agentName: string): void {
-	const taskDepth = request.session.taskDepth ?? 0;
-	const maxDepth = cfgTaskMaxRecursionDepth.get(request.session.settings);
-	if (!canSpawnAtDepth(maxDepth, taskDepth)) {
-		throw new StructuredSubagentError(
-			"preflight",
-			`Cannot spawn another agent at task depth ${taskDepth}; maximum depth is ${maxDepth}.`,
-		);
-	}
-	const blockedAgent = request.blockedAgent ?? $env.PI_BLOCKED_AGENT;
-	if (blockedAgent && blockedAgent === agentName) {
-		throw new StructuredSubagentError(
-			"preflight",
-			`Cannot spawn ${blockedAgent} agent from within itself (recursion prevention). Use a different agent type.`,
-		);
-	}
-	const spawnPolicy = resolveSpawnPolicy(request.session.getSessionSpawns());
-	if (!spawnPolicy.enabled || (spawnPolicy.allowedAgents !== null && !spawnPolicy.allowedAgents.includes(agentName))) {
-		throw new StructuredSubagentError(
-			"preflight",
-			`Cannot spawn '${agentName}'. Allowed: ${spawnPolicy.allowedErrorText}`,
 		);
 	}
 }
@@ -522,15 +502,16 @@ function discoverAgentsShared(cwd: string, extensionRoots?: EffectiveExtensionRo
 export async function resolveEffectiveSubagentPolicy(
 	request: StructuredSubagentRequest,
 ): Promise<EffectiveSubagentPolicy> {
-	// A per-call model is approved against the operator settings behind any overlay, so reload those too.
+	// Per-call and judged models use the operator settings behind any overlay.
 	await request.session.settings.reloadFromDisk({
-		includeParents: request.perCallModel !== undefined,
+		includeParents: request.perCallModel !== undefined || isTaskJudgeRoutingEnabled(request.session.settings),
 	});
 	const spawnPolicy = resolveSpawnPolicy(request.session.getSessionSpawns());
 	const agentName = request.agent?.trim() || spawnPolicy.defaultAgent;
 	const planMode = request.session.getPlanModeState?.()?.enabled === true;
 	assertPlanControlsAllowed(request, planMode);
-	assertDepthAndSpawnAllowed(request, agentName);
+	const denial = spawnDenial(request.session, agentName, request.blockedAgent);
+	if (denial) throw new StructuredSubagentError("preflight", denial);
 
 	const discovery = await discoverAgentsShared(request.session.cwd, request.session.effectiveExtensionRoots?.());
 	const sessionAgents = request.session.getSessionAgents?.() ?? [];
@@ -626,6 +607,8 @@ export async function resolveEffectiveSubagentPolicy(
 	} = perCallModelGrants
 		? { patterns: [(perCallSelector as string).trim()], role: undefined, source: "request" }
 		: resolveAgentModelSelection(modelResolution);
+	const inheritedRole =
+		source === "session" ? resolveExplicitModelRole(effectiveAgent.model, request.session.settings) : undefined;
 	const isolationEnabled = cfgTaskIsolationEnabled.get(request.session.settings);
 	const isIsolated = request.isolation?.requested === true;
 	if (isIsolated && !isolationEnabled) {
@@ -642,6 +625,15 @@ export async function resolveEffectiveSubagentPolicy(
 		modelOverride,
 		modelRole,
 		preferHealthyModel: source === "catalogRole" || undefined,
+		allowJudgeModelRouting:
+			request.model === undefined &&
+			perCallSelector === undefined &&
+			!Object.hasOwn(agentModelOverrides, agentName) &&
+			!userTaggedEffort &&
+			(!sessionAgents.includes(agent) || agent.model === undefined) &&
+			(agent.source === "bundled" || agent.model === undefined) &&
+			!(inheritedRole && request.session.settings.getModelRole(inheritedRole)?.trim()) &&
+			(source === "catalogRole" || source === "session"),
 		serviceTierOverride,
 		compactionThresholdOverride,
 		oauthAccountPools,
@@ -676,12 +668,11 @@ async function applySpawnHook(
 	policy: EffectiveSubagentPolicy,
 ): Promise<EffectiveSubagentPolicy> {
 	const emit = request.session.emitBeforeSubagentSpawn;
-	if (!emit) return policy;
 	const spawnKey =
 		request.identity?.id ??
 		request.identity?.label ??
 		(request.parentToolCallId !== undefined ? `${request.parentToolCallId}:${request.index ?? 0}` : undefined);
-	const spawnResult = await emit(
+	const spawnResult = await emit?.(
 		{
 			type: "before_subagent_spawn",
 			agent: policy.agentName,
@@ -695,10 +686,15 @@ async function applySpawnHook(
 	if (spawnResult?.block) {
 		throw new StructuredSubagentError("preflight", spawnResult.reason ?? "Subagent spawn blocked by extension.");
 	}
-	if (spawnResult?.model === undefined) return policy;
-	const replacement = resolveConfiguredModelPatterns(spawnResult.model, request.session.settings);
-	if (replacement.length === 0) return policy;
-	return { ...policy, modelOverride: replacement, preferHealthyModel: undefined, modelRoute: spawnResult.note };
+	if (spawnResult?.model !== undefined) {
+		const replacement = resolveConfiguredModelPatterns(spawnResult.model, request.session.settings);
+		return replacement.length === 0
+			? policy
+			: { ...policy, modelOverride: replacement, preferHealthyModel: undefined, modelRoute: spawnResult.note };
+	}
+	if (!policy.allowJudgeModelRouting || !isTaskJudgeRoutingEnabled(request.session.settings)) return policy;
+	const judgedModelRoute = await judgeSubagentModelRoute(request, policy.agent, policy.modelRole);
+	return judgedModelRoute ? { ...policy, judgedModelRoute } : policy;
 }
 
 /** Reserve a session-global agent id only after preflight has succeeded. */
@@ -797,6 +793,7 @@ function buildExecutorOptions(
 		modelRole: policy.modelRole,
 		preferHealthyModel: policy.preferHealthyModel,
 		modelRoute: policy.modelRoute,
+		judgedModelRoute: policy.judgedModelRoute,
 		serviceTierOverride: policy.serviceTierOverride,
 		compactionThresholdOverride: policy.compactionThresholdOverride,
 		oauthAccountPools: policy.oauthAccountPools,
@@ -864,6 +861,7 @@ function buildExecutorOptions(
 		// Nested-spawn parentage for DAG surfaces; undefined for root spawns
 		// (the main session's getAgentId is null).
 		parentSubagentId,
+		parentSessionKey: session.getAgentSession?.()?.instanceKey,
 		parentPromptCacheKey: session.getPromptCacheKey?.(),
 		parentServiceTier: session.getServiceTierByFamily ? (session.getServiceTierByFamily() ?? null) : undefined,
 	};
@@ -880,11 +878,14 @@ async function loadPlanReference(
 	);
 }
 
-/** Isolated runs work in ovnfs checkouts when `isolation.backend` is auto and ovnfs is found, else in native clones. */
-function openIsolatedWorkspace(settings: Settings): OpenWorkspace {
-	const backend = cfgIsolationBackend.get(settings);
-	const ovnfs = backend === "auto" ? ovnfsCommand(settings) : undefined;
-	return ovnfs ? ovnfsWorkspace(ovnfs) : nativeWorkspace(parseIsolationBackend(backend));
+/**
+ * Isolated runs `session` spawns work in ovnfs checkouts, which record it, when
+ * `isolation.backend` is auto and ovnfs is found, else in native clones.
+ */
+function openIsolatedWorkspace(session: ToolSession): OpenWorkspace {
+	const backend = cfgIsolationBackend.get(session.settings);
+	const ovnfs = backend === "auto" ? ovnfsCommand(session.settings) : undefined;
+	return ovnfs ? ovnfsWorkspace(ovnfs, owningSessionId(session)) : nativeWorkspace(parseIsolationBackend(backend));
 }
 
 function buildFailureResult(
@@ -1076,7 +1077,7 @@ export async function runStructuredSubagent(request: StructuredSubagentRequest):
 				result = await runIsolatedSubprocess({
 					baseOptions,
 					context: isolationContext,
-					openWorkspace: openIsolatedWorkspace(request.session.settings),
+					openWorkspace: openIsolatedWorkspace(request.session),
 					agentId: id,
 					mergeMode: policy.mergeMode,
 					artifactsDir: lease.artifactsDir,

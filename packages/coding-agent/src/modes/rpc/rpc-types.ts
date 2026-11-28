@@ -44,6 +44,7 @@ import type {
 } from "../../extensibility/extensions/types";
 import type { GoalModeState } from "../../goals/state";
 import type { MemoryListEditResult } from "../../memories";
+import type { ProjectKnowledgeEdit } from "../../memories/project-knowledge";
 import type { MemoryOverview } from "../../memories/workbench";
 import type { MemoryBackendId } from "../../memory-backend/types";
 import type { AgentSessionEvent, SessionStats } from "../../session/agent-session";
@@ -789,8 +790,10 @@ export interface RpcSessionState {
 	/** Displayable queue-chip text for pending user-authored messages, mirroring
 	 *  `AgentSession.getQueuedMessages()`. Render the queue from this snapshot
 	 *  (and the `queue_update` event) instead of tracking chips independently.
-	 *  `liveSteered` counts the leading `steering` entries already sent into the
-	 *  streaming response; `remove_queued_message` cannot reach them. */
+	 *  Input the agent already took leads its list until the transcript records
+	 *  it; `liveSteered` counts the leading `steering` entries among it (live
+	 *  steering inside the streaming response, or steering on its way into the
+	 *  next request), which `remove_queued_message` cannot reach. */
 	queuedMessages: { steering: string[]; followUp: string[]; liveSteered: number };
 	todoPhases: TodoPhase[];
 	/** For session dump / export (plain-text parity with /dump). */
@@ -999,6 +1002,8 @@ export type RpcHostDictationState = "preparing" | "recording" | "transcribing" |
 export interface RpcHostDictationStateFrame {
 	type: "host_dictation_state";
 	state: RpcHostDictationState;
+	/** Explicit cloud provider that receives audio when dictation finishes; absent for local dictation. */
+	cloudProvider?: string;
 }
 
 /**
@@ -1942,6 +1947,7 @@ export type RpcMemoryOverview = MemoryOverview;
 
 /** A workbench edit. Notes and lessons are named by their stored `line`. */
 export type RpcMemoryEdit =
+	| ProjectKnowledgeEdit
 	| { kind: "note"; action: "add"; text: string }
 	| { kind: "note" | "lesson"; action: "update"; line: string; text: string; context?: string }
 	| { kind: "note" | "lesson"; action: "delete"; line: string }

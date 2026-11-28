@@ -457,6 +457,8 @@ function parseCentralDirectory(
 ): ParsedZipEntry[] {
 	const parsed: ParsedZipEntry[] = [];
 	let offset = 0;
+	const strictNames = options.strictPaths ? new Map<string, boolean>() : undefined;
+	const strictRawNames = options.strictPaths ? new Set<string>() : undefined;
 	for (let index = 0; index < info.entries; index++) {
 		if (offset + 46 > directory.byteLength)
 			throw new ArchiveError("Invalid ZIP archive: truncated central directory");
@@ -506,6 +508,22 @@ function parseCentralDirectory(
 		const rawPath =
 			extra.unicodePath ?? ((flags & UTF8_FLAG) !== 0 ? UTF8_DECODER : LEGACY_NAME_DECODER).decode(rawName);
 		assertArchivePathString(rawPath, "member path", options.limits.maxPathBytes);
+		if (strictNames) {
+			const decodedPath = ((flags & UTF8_FLAG) !== 0 ? UTF8_DECODER : LEGACY_NAME_DECODER).decode(rawName);
+			const rawKey = decodedPath.replace(/\/$/, "").normalize("NFC").toLowerCase();
+			if (strictRawNames!.has(rawKey)) throw new ArchiveError("Duplicate raw ZIP member path");
+			strictRawNames!.add(rawKey);
+			for (const candidate of [rawPath, decodedPath]) {
+				const segments = candidate.replace(/\/$/, "").split("/");
+				if (!candidate || candidate.includes("\\") || candidate.includes("\0") || candidate.startsWith("/") || /^[A-Za-z]:/.test(candidate) || segments.some(segment => !segment || segment === "." || segment === ".." || /[:\x00-\x1f]/.test(segment))) {
+					throw new ArchiveError("Unsafe ZIP member path");
+				}
+			}
+			// Case-fold and NFC also reject names that collide on common destination filesystems.
+			const key = rawPath.replace(/\/$/, "").normalize("NFC").toLowerCase();
+			if (strictNames.has(key)) throw new ArchiveError("Duplicate or ambiguous ZIP member path");
+			strictNames.set(key, rawPath.endsWith("/"));
+		}
 		if ((flags & (ENCRYPTED_FLAG | STRONG_ENCRYPTION_FLAG)) !== 0 || method === 99) {
 			throw new ArchiveError(`Encrypted ZIP member '${rawPath}' is not supported`);
 		}
@@ -515,6 +533,9 @@ function parseCentralDirectory(
 			const host = versionMadeBy >>> 8;
 			const mode = host === UNIX_HOST || host === OSX_HOST ? externalAttributes >>> 16 : undefined;
 			const fileType = mode === undefined ? 0 : mode & FILE_TYPE_MASK;
+			if (options.strictPaths && fileType !== 0 && fileType !== 0o100000 && fileType !== DIRECTORY_TYPE) {
+				throw new ArchiveError("ZIP links and special files are not allowed");
+			}
 			const isDirectory =
 				isArchiveDirectoryName(rawPath) || fileType === DIRECTORY_TYPE || (externalAttributes & 0x10) !== 0;
 			const isSymlink = fileType === SYMLINK_TYPE && !isDirectory;
@@ -541,6 +562,15 @@ function parseCentralDirectory(
 			assertEntryCount(parsed.length, options.limits);
 		}
 		offset = end;
+	}
+	if (strictNames) {
+		for (const name of strictNames.keys()) {
+			let slash = name.indexOf("/");
+			while (slash !== -1) {
+				if (strictNames.get(name.slice(0, slash)) === false) throw new ArchiveError("ZIP file conflicts with a directory path");
+				slash = name.indexOf("/", slash + 1);
+			}
+		}
 	}
 	return parsed;
 }

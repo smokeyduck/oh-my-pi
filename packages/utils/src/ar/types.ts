@@ -112,6 +112,8 @@ export interface ArchiveIndexEntry extends ArchiveNode {
 /** Context passed to every format reader. */
 export interface FormatReadOptions {
 	limits: ArchiveLimits;
+	/** Opt-in strict ZIP member validation before normalization or deduplication. */
+	strictPaths?: boolean;
 	/**
 	 * Filesystem path of the archive when file-backed. Formats that reference
 	 * sibling files use it (ASAR `.unpacked` payloads, multi-volume RAR).

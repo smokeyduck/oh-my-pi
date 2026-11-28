@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Background RPC `preview_official_archive` and `import_official_archive` import recognized Claude/ChatGPT JSON and ZIP exports locally with digest-checked retries, branch-preserving sessions, private source preservation, inert project references and partial-failure reports. Uploaded binaries absent from the source cannot be recovered.
+
 ## [19.2.0] - 2026-11-25
 
 ### Breaking Changes

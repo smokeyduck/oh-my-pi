@@ -4,6 +4,7 @@
 
 ### Added
 
+- ZIP readers support opt-in `strictPaths` validation before normalization and duplicate merging, rejecting unsafe names, collisions, symlinks and special files without changing default archive behavior.
 - Added `getProjectConfigDirName()` and `PI_PROJECT_CONFIG_DIR` for isolated workspace namespaces. `PI_CONFIG_SOURCES=native` skips ambient home/project dotenv imports while retaining the active profile's dotenv files.
 
 ### Fixed

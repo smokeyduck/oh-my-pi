@@ -574,6 +574,8 @@ export type RpcCommand =
 			source: "claude" | "codex";
 			foreignId: string;
 	  }
+	| { id?: string; type: "preview_official_archive"; filePath: string }
+	| { id?: string; type: "import_official_archive"; filePath: string; archiveId: string; conversationIds: string[] }
 
 	// Session tree navigation. fork_from writes an INDEPENDENT new session
 	// file containing only the path from root to `entryId` and does not switch
@@ -875,6 +877,27 @@ export interface RpcForeignSessionInfo {
 	modified: string;
 	messageCount?: number;
 	firstMessage?: string;
+}
+
+export interface RpcOfficialArchivePreview {
+	archiveId: string;
+	source: "claude" | "chatgpt";
+	fileName: string;
+	sessions: RpcForeignSessionInfo[];
+	projectCount: number;
+	fileCount: number;
+	warnings: string[];
+}
+
+export interface RpcOfficialArchiveImportResult {
+	source: "claude" | "chatgpt";
+	imported: Array<{ sourceId: string; sessionPath: string; sessionId: string; cwd: string; reused?: boolean }>;
+	failed: Array<{ sourceId: string; error: string }>;
+	archivePath: string;
+	workspacePath: string;
+	projectCount: number;
+	fileCount: number;
+	warnings: string[];
 }
 
 export interface RpcAvailableCommandsUpdateFrame {
@@ -2762,6 +2785,8 @@ export type RpcResponse =
 			success: true;
 			data: { sessionPath: string; sessionId: string };
 	  }
+	| { id?: string; type: "response"; command: "preview_official_archive"; success: true; data: RpcOfficialArchivePreview }
+	| { id?: string; type: "response"; command: "import_official_archive"; success: true; data: RpcOfficialArchiveImportResult }
 
 	// Slash-command argument completions
 	| {

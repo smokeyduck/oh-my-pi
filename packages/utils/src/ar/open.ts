@@ -24,6 +24,8 @@ const ENCODER = new TextEncoder();
 export interface OpenArchiveOptions {
 	/** Override individual resource ceilings; unset fields keep defaults. */
 	limits?: Partial<ArchiveLimits>;
+	/** ZIP-only: reject unsafe, ambiguous and non-regular members before normalization. */
+	strictPaths?: boolean;
 }
 
 interface ResolvedArchiveSource {
@@ -59,7 +61,7 @@ function resolveSource(input: ArchiveSource): ResolvedArchiveSource {
 export async function openArchive(input: ArchiveSource, options: OpenArchiveOptions = {}): Promise<ArchiveReader> {
 	const { source, format, archivePath } = resolveSource(input);
 	const limits = { ...DEFAULT_ARCHIVE_LIMITS, ...options.limits };
-	const readOptions: FormatReadOptions = { limits, archivePath };
+	const readOptions: FormatReadOptions = { limits, archivePath, strictPaths: options.strictPaths };
 	const entries = await formatReaderFor(format)(source, readOptions);
 	return new ArchiveReader(format, entries, limits);
 }

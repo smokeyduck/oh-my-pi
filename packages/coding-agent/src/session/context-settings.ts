@@ -158,7 +158,7 @@ export const cfgCompactionMethodOrder = register({
 export const cfgCompactionThresholdPercent = register({
 	id: "compaction.thresholdPercent",
 	type: "number",
-	default: -1,
+	default: process.env.WISA_STUDIO_DEFAULTS === "1" ? 20 : -1,
 	ui: {
 		tab: "context",
 		group: "Compaction",
@@ -166,7 +166,9 @@ export const cfgCompactionThresholdPercent = register({
 		description: "Percent threshold for context maintenance; set to Default to use legacy reserve-based behavior",
 		options: [
 			{ value: "default", label: "Default", description: "Legacy reserve-based threshold" },
-			{ value: "10", label: "10%", description: "Extremely early maintenance" },
+			...(process.env.WISA_STUDIO_DEFAULTS === "1"
+				? []
+				: [{ value: "10", label: "10%", description: "Extremely early maintenance" }]),
 			{ value: "20", label: "20%", description: "Very early maintenance" },
 			{ value: "30", label: "30%", description: "Early maintenance" },
 			{ value: "40", label: "40%", description: "Moderately early maintenance" },

@@ -142,6 +142,7 @@ import {
 	validateRpcSettingValue,
 } from "./rpc-extensions";
 import { applyRpcImportForeignSession, buildRpcForeignSessionList } from "./rpc-foreign";
+import { importOfficialArchive, previewOfficialArchive } from "../../session/official-archive";
 import { MAX_RPC_FRAME_BYTES, MAX_RPC_REASSEMBLED_BYTES, RpcFrameEncoder } from "./rpc-frame";
 import { getRpcGitChanges, getRpcGitDiff } from "./rpc-git-diff";
 import { RpcGoalController } from "./rpc-goal";
@@ -656,6 +657,8 @@ const BACKGROUND_COMMANDS: ReadonlySet<string> = new Set<RpcCommand["type"]>([
 	"get_security_dashboard",
 	"import_foreign_session",
 	"list_foreign_sessions",
+	"preview_official_archive",
+	"import_official_archive",
 	"live_start",
 	"live_connect",
 	"mcp_reauth",
@@ -4391,6 +4394,21 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 						err instanceof Error ? err.message : String(err),
 						"source_unavailable",
 					);
+				}
+			}
+
+			case "preview_official_archive": {
+				try {
+					return success(id, command.type, await previewOfficialArchive(command.filePath));
+				} catch (err) {
+					return error(id, command.type, err instanceof Error ? err.message : String(err), "source_unavailable");
+				}
+			}
+			case "import_official_archive": {
+				try {
+					return success(id, command.type, await importOfficialArchive(command.filePath, command.archiveId, command.conversationIds));
+				} catch (err) {
+					return error(id, command.type, err instanceof Error ? err.message : String(err), "source_unavailable");
 				}
 			}
 

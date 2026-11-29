@@ -176,6 +176,7 @@ export async function buildRpcMcpServersResult(session: AgentSession): Promise<R
 	}
 
 	const authStorage = session.modelRegistry.authStorage;
+	await authStorage?.credentials.poll();
 	const tools = manager?.getTools() ?? [];
 	const servers: RpcMcpServerInfo[] = [];
 	for (const name of names) {
@@ -208,13 +209,14 @@ export async function buildRpcMcpServersResult(session: AgentSession): Promise<R
 			name,
 			transport: config?.type ?? (config ? "stdio" : "unknown"),
 			status,
-			toolCount: tools.filter(tool => tool.mcpServerName === name).length,
+			toolCount: status === "connected" ? tools.filter(tool => tool.mcpServerName === name).length : 0,
 			enabled: config?.enabled !== false && !disabledNames.has(name),
 			authed: config ? credential !== undefined || hasMcpAuthorizationHeader(config) : false,
 			...(scope !== undefined ? { scope } : {}),
 			...(config && "command" in config && config.command ? { command: config.command } : {}),
 			...(config && "url" in config && config.url ? { url: config.url } : {}),
 			authState,
+			...(connectError ? { lastError: connectError } : {}),
 		});
 	}
 	servers.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));

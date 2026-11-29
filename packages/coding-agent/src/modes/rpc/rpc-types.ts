@@ -1481,6 +1481,11 @@ export interface RpcAvailableModelsResult {
 	generation: number;
 }
 
+/** Invalidation only: clients re-read get_mcp_servers; credentials never ride this frame. */
+export interface RpcMcpServersChangedFrame {
+	type: "mcp_servers_changed";
+}
+
 /** Emitted after a bounded model-listing response when discovery finishes later. */
 export interface RpcModelCatalogUpdateFrame extends RpcAvailableModelsResult {
 	type: "model_catalog_update";
@@ -1693,11 +1698,7 @@ export interface RpcMcpServerInfo {
 	command?: string;
 	/** Configured URL (http/sse transports only). */
 	url?: string;
-	/**
-	 * Last connection error for this server. Currently always omitted: the MCP
-	 * manager surfaces connection failures through transient status events, not
-	 * a queryable per-server error store.
-	 */
+	/** Last runtime connection failure, omitted once connected. */
 	lastError?: string;
 	/**
 	 * OAuth credential state derived from the config and stored credentials:

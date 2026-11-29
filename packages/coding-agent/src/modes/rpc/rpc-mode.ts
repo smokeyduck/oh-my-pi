@@ -2012,6 +2012,12 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			frameEncoder.setProtocolVersion(2);
 	};
 	const emitRpcTitles = shouldEmitRpcTitles();
+	if (options.mcpManager) {
+		const invalidateMcpServers = () => output({ type: "mcp_servers_changed" });
+		session.addDisposer(options.mcpManager.addConnectionStatusListener(invalidateMcpServers));
+		session.addDisposer(options.mcpManager.addCatalogChangeListener(invalidateMcpServers));
+		session.addDisposer(options.mcpManager.addToolsChangedListener(invalidateMcpServers));
+	}
 
 	const success = <T extends RpcCommand["type"]>(
 		id: string | undefined,

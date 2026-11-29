@@ -189,11 +189,13 @@ export async function applyRpcMcpAction(
 			if (!manager) throw new Error("MCP manager not available.");
 			const connection = await serializeMcpReload(async () => {
 				const reconnected = await manager.reconnectServer(name, { manual: true });
-				if (reconnected) await session.refreshMCPTools(manager.getTools());
+				await session.refreshMCPTools(manager.getTools());
 				return reconnected;
 			});
 			if (!connection) {
-				throw new Error(`Failed to reconnect to "${name}". Check server status and logs.`);
+				throw new Error(
+					`Failed to reconnect to "${name}": ${manager.getLastConnectError(name) ?? "connection was superseded by a configuration change"}`,
+				);
 			}
 			return { name, action, status: manager.getConnectionStatus(name) };
 		}

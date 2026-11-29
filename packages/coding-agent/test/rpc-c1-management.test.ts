@@ -8,7 +8,7 @@ import * as marketplaceModule from "@oh-my-pi/pi-coding-agent/extensibility/plug
 import { MarketplaceManager } from "@oh-my-pi/pi-coding-agent/extensibility/plugins/marketplace";
 import * as mcpClient from "@oh-my-pi/pi-coding-agent/mcp/client";
 import { MCPManager } from "@oh-my-pi/pi-coding-agent/mcp/manager";
-import { applyRpcPluginEnabled } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-actions";
+import { applyRpcMcpAction, applyRpcPluginEnabled } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-actions";
 import { buildRpcMcpServersResult } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-domains";
 import { applyRpcMarketplaceAction } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-marketplace";
 import {
@@ -436,6 +436,32 @@ describe("buildRpcMcpServersResult C1 fields", () => {
 		});
 		expect(byName.get("needsAuth")).toMatchObject({ scope: "user", authState: "required", authed: false });
 		expect(byName.get("local")).toMatchObject({ scope: "project", command: "local-mcp", authState: "none" });
+	});
+
+	it("reports the last runtime error and zero usable tools while retry descriptors remain registered", async () => {
+		const { userPath } = spyMcpConfigPaths();
+		writeMcpConfig(userPath, { remote: { type: "http", url: "https://mcp.example.com/mcp" } });
+		vi.spyOn(MCPManager, "owned").mockReturnValue({
+			getAllServerNames: () => ["remote"],
+			getConnectionStatus: () => "disconnected",
+			getLastConnectError: () => "Maintenance window proof",
+			getTools: () => [{ mcpServerName: "remote", name: "mcp__remote_lookup" }],
+		} as unknown as MCPManager);
+		const { servers } = await buildRpcMcpServersResult(stubSession());
+		expect(servers).toHaveLength(1);
+		expect(servers[0]).toMatchObject({ status: "disconnected", toolCount: 0, lastError: "Maintenance window proof" });
+	});
+
+	it("reconnect failure exposes the upstream error and still refreshes session tool bindings", async () => {
+		const refreshMCPTools = vi.fn(async () => {});
+		vi.spyOn(MCPManager, "owned").mockReturnValue({
+			reconnectServer: async () => null,
+			getLastConnectError: () => "Maintenance window proof",
+			getTools: () => [],
+		} as unknown as MCPManager);
+		await expect(applyRpcMcpAction(stubSession({ refreshMCPTools }), "remote", "reconnect"))
+			.rejects.toThrow('Failed to reconnect to "remote": Maintenance window proof');
+		expect(refreshMCPTools).toHaveBeenCalledWith([]);
 	});
 });
 

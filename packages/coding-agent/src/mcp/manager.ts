@@ -4,8 +4,10 @@
  * Discovers, connects to, and manages MCP servers.
  * Handles tool loading and lifecycle.
  */
+import { watchFile, unwatchFile } from "node:fs";
 import type { TSchema } from "@oh-my-pi/pi-ai";
-import { logger, untilAborted } from "@oh-my-pi/pi-utils";
+import { getMCPConfigPath, logger, untilAborted } from "@oh-my-pi/pi-utils";
+import { clearCache as clearFsCache } from "../capability/fs";
 import type { EffectiveExtensionRoots, SourceMeta } from "../capability/types";
 import { invalidateCommandConfig, isCommandConfigValue, resolveConfigValue } from "../config/resolve-config-value";
 import type { CustomTool } from "../extensibility/custom-tools/types";
@@ -432,6 +434,10 @@ export class MCPManager implements MCPManagerApi {
 	#browserFilterMutationTail: Promise<void> = Promise.resolve();
 	/** Settles when the latest {@link MCPManager.discoverAndConnect} call does; reconciles wait on it. */
 	#discoveryInFlight: Promise<unknown> = Promise.resolve();
+	#hasDiscovered = false;
+	#configWatchDisposers: Array<() => void> = [];
+	#authPollTimer?: NodeJS.Timeout;
+	#authFingerprints = new WeakMap<MCPServerConfig, string>();
 	/** Monotonic epoch incremented on disconnectAll to invalidate stale reconnections. */
 	#epoch = 0;
 	/** Aborts the handshakes of the current epoch; replaced on disconnectAll. */
@@ -467,7 +473,13 @@ export class MCPManager implements MCPManagerApi {
 	 * server keeps the working directory it was started in until it is reconnected.
 	 */
 	setCwd(cwd: string): void {
+		const watching = this.#configWatchDisposers.length > 0;
+		if (watching) {
+			for (const dispose of this.#configWatchDisposers.splice(0)) dispose();
+			clearInterval(this.#authPollTimer);
+		}
 		this.cwd = cwd;
+		if (watching) this.#startConfigWatch();
 		for (const connection of this.#connections.values()) connection.transport.setRoots();
 	}
 
@@ -776,6 +788,7 @@ export class MCPManager implements MCPManagerApi {
 
 	async #discoverAndConnect(options?: MCPDiscoverOptions): Promise<MCPLoadResult> {
 		this.#discoverOptions = options ? { ...options } : undefined;
+		this.#hasDiscovered = true;
 		let loadedConfigs: LoadMCPConfigsResult;
 		try {
 			loadedConfigs = await this.#discoverConfigs({
@@ -801,6 +814,7 @@ export class MCPManager implements MCPManagerApi {
 			options?.startup,
 		);
 		result.exaApiKeys = exaApiKeys;
+		this.#startConfigWatch();
 		return result;
 	}
 
@@ -814,6 +828,65 @@ export class MCPManager implements MCPManagerApi {
 			if (drop) this.#builtinDrops.set(name, drop);
 		}
 		return loaded;
+	}
+
+	/** Adopt external installs and OAuth writes without restarting unaffected servers. */
+	reconcileConfiguration(): Promise<void> {
+		const epoch = this.#epoch;
+		const reconcile = this.#browserFilterMutationTail.then(async () => {
+			await this.#discoveryInFlight;
+			if (epoch !== this.#epoch) return;
+			clearFsCache();
+			await this.#authStorage?.credentials.poll();
+			const loaded = await this.#discoverConfigs(this.#discoverOptions ?? {});
+			if (epoch !== this.#epoch) return;
+			for (const name of this.getAllServerNames()) {
+				if (!loaded.configs[name]) await this.disconnectServer(name);
+			}
+			for (const [name, config] of Object.entries(loaded.configs)) {
+				if (epoch !== this.#epoch) return;
+				const previous = this.getServerConfig(name);
+				const auth = this.#authFingerprint(config);
+				if (
+					previous && JSON.stringify(previous) === JSON.stringify(config) &&
+					this.#authFingerprints.get(previous) === auth &&
+					JSON.stringify(this.#sources.get(name)) === JSON.stringify(loaded.sources[name])
+				) continue;
+				this.#authFingerprints.set(config, auth);
+				await this.updateServerConfig(name, config);
+				const source = loaded.sources[name];
+				if (source) this.#sources.set(name, source);
+				else this.#sources.delete(name);
+				await this.reconnectServer(name);
+			}
+			this.#emitToolsChanged();
+			await this.#notifyOwnerToolsChanged();
+		});
+		this.#browserFilterMutationTail = reconcile.catch(() => undefined);
+		return reconcile;
+	}
+
+	#authFingerprint(config: MCPServerConfig): string {
+		return JSON.stringify(lookupMcpOAuthCredential(this.#authStorage, config)?.credential) ?? "";
+	}
+
+	#startConfigWatch(): void {
+		// Programmatic/custom loaders own their invalidation. Watch only canonical config paths.
+		if (this.loadConfigs !== loadAllMCPConfigs || this.#configWatchDisposers.length > 0) return;
+		const refresh = () => {
+			void this.reconcileConfiguration().catch(error => logger.warn("MCP external config reconciliation failed", { error }));
+		};
+		for (const scope of ["user", "project"] as const) {
+			const file = getMCPConfigPath(scope, this.cwd);
+			watchFile(file, { persistent: false, interval: 1000 }, refresh);
+			this.#configWatchDisposers.push(() => unwatchFile(file, refresh));
+		}
+		if (this.#authStorage) this.#configWatchDisposers.push(this.#authStorage.credentials.onGeneration(refresh));
+		// The store's data-version check reloads only after an external commit.
+		this.#authPollTimer = setInterval(() => {
+			void this.#authStorage?.credentials.poll().catch(error => logger.debug("MCP external credential poll failed", { error }));
+		}, 1000);
+		this.#authPollTimer.unref();
 	}
 
 	/**
@@ -1641,6 +1714,9 @@ export class MCPManager implements MCPManagerApi {
 	 * Disconnect from all servers.
 	 */
 	async disconnectAll(): Promise<void> {
+		for (const dispose of this.#configWatchDisposers.splice(0)) dispose();
+		clearInterval(this.#authPollTimer);
+		this.#authPollTimer = undefined;
 		// Invalidate any in-flight reconnection attempts that outlive this call.
 		// They captured the old epoch; after increment they'll detect staleness.
 		// Abort the connects still in flight too: a stalled one would otherwise
@@ -1716,10 +1792,36 @@ export class MCPManager implements MCPManagerApi {
 		name: string,
 		options: MCPReconnectOptions & { manual?: boolean },
 	): Promise<MCPServerConnection | null> {
+		const reconnectEpoch = this.#epoch;
+		if (options.manual && this.#hasDiscovered) {
+			clearFsCache();
+			await this.#authStorage?.credentials.poll();
+			const loaded = await this.#discoverConfigs(this.#discoverOptions ?? {});
+			if (reconnectEpoch !== this.#epoch) return null;
+			const current = loaded.configs[name];
+			if (!current) {
+				await this.disconnectServer(name);
+				this.#emitConnectionStatus({
+					type: "failed", serverName: name,
+					error: `Server "${name}" is absent, disabled, or excluded by the current MCP configuration.`,
+				});
+				return null;
+			}
+			this.updateServerConfig(name, current);
+			const currentSource = loaded.sources[name];
+			if (currentSource) this.#sources.set(name, currentSource);
+			else this.#sources.delete(name);
+		}
 		const connection = this.#connections.get(name);
 		let config = connection?.config ?? this.#serverConfigs.get(name);
 		const source = this.#sources.get(name) ?? connection?._source;
-		if (!config) return null;
+		if (!config) {
+			this.#emitConnectionStatus({
+				type: "failed", serverName: name, error: `Server "${name}" is not configured in this session.`,
+			});
+			return null;
+		}
+		if (connection) connection._source = source;
 
 		if (options.authChallenge) {
 			if (!this.#authHandler) {
@@ -1745,7 +1847,6 @@ export class MCPManager implements MCPManagerApi {
 		// token may be what the server rejected, so mint fresh values once.
 		invalidateCommandValues(config);
 
-		const reconnectEpoch = this.#epoch;
 		this.#pendingConnections.delete(name);
 		this.#pendingToolLoads.delete(name);
 		try {
@@ -2294,6 +2395,7 @@ export class MCPManager implements MCPManagerApi {
 		opts?: { forceRefresh?: boolean; oauth?: boolean; signal?: AbortSignal },
 	): Promise<MCPServerConfig> {
 		const signal = opts?.signal;
+		await this.#authStorage?.credentials.poll();
 		let resolved: MCPServerConfig = { ...config };
 
 		const auth = config.auth;
@@ -2381,6 +2483,7 @@ export class MCPManager implements MCPManagerApi {
 				resolved = { ...resolved, headers: nextHeaders };
 			}
 		}
+		this.#authFingerprints.set(config, this.#authFingerprint(config));
 
 		return resolved;
 	}

@@ -43,7 +43,10 @@ describe("defaultThinkingLevel on running sessions", () => {
 
 	const start = async (
 		settings: Settings,
-		extra: Pick<CreateAgentSessionOptions, "thinkingLevel" | "taskDepth" | "parentTaskPrefix" | "agentId">,
+		extra: Pick<
+			CreateAgentSessionOptions,
+			"thinkingLevel" | "thinkingLevelCeiling" | "model" | "taskDepth" | "parentTaskPrefix" | "agentId"
+		>,
 	): Promise<AgentSession> => {
 		const cwd = path.join(os.tmpdir(), `pi-thinking-default-${Snowflake.next()}`);
 		tempDirs.push(cwd);
@@ -68,6 +71,48 @@ describe("defaultThinkingLevel on running sessions", () => {
 		sessions.push(session);
 		return session;
 	};
+
+	it("defaults Studio to High without persisting a pin or replacing explicit choices and ceilings", async () => {
+		const previousDesktop = process.env.PI_GUI_NATIVE_THINKING;
+		const previousStudio = process.env.WISA_STUDIO_DEFAULTS;
+		process.env.PI_GUI_NATIVE_THINKING = "1";
+		process.env.WISA_STUDIO_DEFAULTS = "1";
+		try {
+			const base = getBundledModel("anthropic", "claude-sonnet-4-5")!;
+			const model = {
+				...base,
+				thinking: {
+					...base.thinking!,
+					defaultLevel: Effort.Minimal,
+					efforts: [Effort.Minimal, Effort.Low, Effort.High],
+				},
+			};
+			const settings = Settings.isolated();
+			const session = await start(settings, { model });
+			expect(session.thinkingLevel).toBe(Effort.High);
+			expect(session.agent.state.thinkingLevel).toBe(Effort.High);
+			expect(cfgDefaultThinkingLevel.isConfigured(settings)).toBe(false);
+			session.setThinkingLevel(Effort.Minimal);
+			modelRegistry.authStorage.keys.setRuntime("anthropic", "test-key");
+			await session.setModel({ ...model, id: "studio-second-model" });
+			expect(session.thinkingLevel).toBe(Effort.Minimal);
+
+			const configured = Settings.isolated();
+			cfgDefaultThinkingLevel.set(configured, Effort.Low);
+			expect((await start(configured, { model })).thinkingLevel).toBe(Effort.Low);
+			expect((await start(Settings.isolated(), { model, thinkingLevelCeiling: Effort.Low })).thinkingLevel).toBe(
+				Effort.Low,
+			);
+
+			process.env.WISA_STUDIO_DEFAULTS = "0";
+			expect((await start(Settings.isolated(), { model })).thinkingLevel).toBe(Effort.Minimal);
+		} finally {
+			if (previousDesktop === undefined) delete process.env.PI_GUI_NATIVE_THINKING;
+			else process.env.PI_GUI_NATIVE_THINKING = previousDesktop;
+			if (previousStudio === undefined) delete process.env.WISA_STUDIO_DEFAULTS;
+			else process.env.WISA_STUDIO_DEFAULTS = previousStudio;
+		}
+	});
 
 	it("keeps a subagent at its spawn-time level when the parent's default changes", async () => {
 		const parent = Settings.isolated();

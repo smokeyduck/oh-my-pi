@@ -15,9 +15,11 @@ export function desktopThinkingEnabled(): boolean {
 	return process.env.PI_GUI_NATIVE_THINKING === "1";
 }
 
-/** Honor a user-configured pin without mistaking CLI's built-in High for one. */
+/** Studio's scoped High default is a default, not a persisted user pin. */
 export function desktopThinkingSetting(settings: Settings): ConfiguredThinkingLevel | undefined {
-	return cfgDefaultThinkingLevel.isConfigured(settings) ? cfgDefaultThinkingLevel.get(settings) : undefined;
+	return cfgDefaultThinkingLevel.isConfigured(settings) || process.env.WISA_STUDIO_DEFAULTS === "1"
+		? cfgDefaultThinkingLevel.get(settings)
+		: undefined;
 }
 
 export function resolveDesktopThinkingLevel(

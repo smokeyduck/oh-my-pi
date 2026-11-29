@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import type { ExtensionRows } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/render-types";
+import type { ExtensionOverlayHandle } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
 import { showHostedComponent } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-custom-ui";
 import { RpcTerminalHost } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-terminal";
 import type {
@@ -59,20 +60,30 @@ describe("showHostedComponent", () => {
 	it("paints the component into a revealed virtual terminal and resolves with the value it reports", async () => {
 		const { host, frames } = createHost();
 		const disposed: string[] = [];
-		const result = showHostedComponent<string>(host, "Extension", (ui, _theme, _keys, done) => ({
-			...echoComponent(done, disposed),
-			render: () => [`hosted-marker ${ui.size().columns}x${ui.size().rows}`],
-		}));
+		const overlay = Promise.withResolvers<ExtensionOverlayHandle>();
+		const result = showHostedComponent<string>(
+			host,
+			"Extension",
+			(ui, _theme, _keys, done) => ({
+				...echoComponent(done, disposed),
+				render: () => [`hosted-marker ${ui.size().columns}x${ui.size().rows}`],
+			}),
+			{ overlay: true, onHandle: overlay.resolve },
+		);
 		const frame = opened(frames);
 		expect(frame.reveal).toBe(true);
 		expect(frame.terminal).toMatchObject({ kind: "command", title: "Extension", running: true });
 		const { terminalId } = frame.terminal;
 		await waitFor(() => screenText(frames, terminalId).includes("hosted-marker"), "component paint");
+		const handle = await overlay.promise;
+		expect(handle.isFocused()).toBe(true);
 
 		host.resize(terminalId, 60, 12);
 		await waitFor(() => screenText(frames, terminalId).includes("60x12"), "resized component paint");
 		host.input(terminalId, "y");
 		expect(await result).toBe("y");
+		expect(handle.closed).toBe(true);
+		expect(handle.isFocused()).toBe(false);
 		expect(disposed).toEqual(["disposed"]);
 		expect(frames.some(f => f.type === "terminal_exit" && f.terminalId === terminalId)).toBe(true);
 		// Finished terminals take no more input.
@@ -110,7 +121,9 @@ describe("showHostedComponent", () => {
 		const controller = new AbortController();
 		const disposed = Promise.withResolvers<void>();
 		const pending = Promise.withResolvers<ExtensionRows>();
-		const result = showHostedComponent<string>(host, "Extension", () => pending.promise, { signal: controller.signal });
+		const result = showHostedComponent<string>(host, "Extension", () => pending.promise, {
+			signal: controller.signal,
+		});
 		const { terminalId } = opened(frames).terminal;
 		controller.abort(new Error("gone"));
 		await expect(result).rejects.toThrow("gone");

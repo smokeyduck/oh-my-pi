@@ -167,14 +167,11 @@ describe("upgradeJsonSchemaTo202012", () => {
 // normalizeSchemaForGoogle
 // ---------------------------------------------------------------------------
 
-describe.each([
-	["normalizeSchemaForGoogle", normalizeSchemaForGoogle],
-	["normalizeSchemaForCCA", normalizeSchemaForCCA],
-] as const)("empty enum values on %s", (_name, normalize) => {
+describe("empty enum values on normalizeSchemaForGoogle", () => {
 	type Normalized = { properties: Record<string, Record<string, unknown>>; required?: string[] };
 
 	it("drops them so Gemini doesn't reject the request, and leaves a valid enum alone", () => {
-		const { properties } = normalize({
+		const { properties } = normalizeSchemaForGoogle({
 			type: "object",
 			properties: {
 				kind: { type: "string", enum: ["", "cron", "once"] },
@@ -193,7 +190,7 @@ describe.each([
 	});
 
 	it("stops requiring a field that listed the empty value, so a model can decline to set it", () => {
-		const schema = normalize({
+		const schema = normalizeSchemaForGoogle({
 			type: "object",
 			properties: {
 				action: { type: "string", enum: ["list", "update"] },
@@ -208,7 +205,7 @@ describe.each([
 	});
 
 	it("drops `required` entirely when no field is left in it", () => {
-		const schema = normalize({
+		const schema = normalizeSchemaForGoogle({
 			type: "object",
 			properties: { kind: { type: "string", enum: ["", "cron"] } },
 			required: ["kind"],

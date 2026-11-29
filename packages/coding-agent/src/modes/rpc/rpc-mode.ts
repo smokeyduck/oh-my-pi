@@ -71,7 +71,7 @@ import { cfgPlanDefaultOnStartup, cfgPlanEnabled } from "../../plan-mode/setting
 import { chatConfig, isChatSession } from "../../session/chat-session";
 import { cfgChatSettings } from "../../session/chat-settings";
 import { cfgSpeechVoice } from "../../tts/settings";
-import { rebindMemoryBackendForCwd } from "../../hindsight/backend";
+import { memoryBeforeCwdMove, rebindMemoryBackendForCwd } from "../../hindsight/backend";
 import { requestTextPrediction, textPredictionBackend } from "../../predict/client";
 import { AgentLifecycleManager } from "../../registry/agent-lifecycle";
 import { type AgentSession, type NavigateTreeResult, SessionBusyError } from "../../session/agent-session";
@@ -1618,7 +1618,8 @@ function parseFormDialogResponse(
 		if (response.timedOut) dialogOptions.onTimeout?.();
 		return undefined;
 	}
-	const submitted: unknown = "data" in response ? response.data : "formData" in response ? response.formData : undefined;
+	const submitted: unknown =
+		"data" in response ? response.data : "formData" in response ? response.formData : undefined;
 	if (!isRecord(submitted)) throw new Error("Form dialog response must carry a data object");
 
 	// Reject names the form does not have; hidden inputs may be echoed but keep the form's own values.
@@ -1946,8 +1947,9 @@ export async function rebindRpcSessionCwd(
 	reloadPluginState: () => Promise<unknown>,
 ): Promise<void> {
 	setProjectDir(newCwd);
+	const memoryBefore = await memoryBeforeCwdMove(session);
 	await session.settings.reloadForCwd(newCwd);
-	await rebindMemoryBackendForCwd(session);
+	await rebindMemoryBackendForCwd(session, memoryBefore);
 	await reloadPluginState();
 }
 
@@ -3779,7 +3781,11 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			// =================================================================
 
 			case "set_thinking_level": {
-				if (desktopThinkingEnabled() && command.level === "auto" && !session.getAvailableEffortSelectors().includes("auto")) {
+				if (
+					desktopThinkingEnabled() &&
+					command.level === "auto" &&
+					!session.getAvailableEffortSelectors().includes("auto")
+				) {
 					return error(id, "set_thinking_level", "This model does not support provider-adaptive reasoning");
 				}
 				if (
@@ -4202,7 +4208,9 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 
 			case "get_transcript": {
 				// This is display history, not the LLM context window that get_messages returns.
-				const transcript = session.buildTranscriptSessionContext({ transcriptFromLatestCompaction: command.folded });
+				const transcript = session.buildTranscriptSessionContext({
+					transcriptFromLatestCompaction: command.folded,
+				});
 				return success(id, "get_transcript", {
 					messages: attachRpcTranscriptEntryIds(transcript.messages, transcript.messageEntryIds ?? []),
 				});
@@ -4418,7 +4426,11 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			}
 			case "import_official_archive": {
 				try {
-					return success(id, command.type, await importOfficialArchive(command.filePath, command.archiveId, command.conversationIds));
+					return success(
+						id,
+						command.type,
+						await importOfficialArchive(command.filePath, command.archiveId, command.conversationIds),
+					);
 				} catch (err) {
 					return error(id, command.type, err instanceof Error ? err.message : String(err), "source_unavailable");
 				}
@@ -4439,7 +4451,12 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 					if (samples.length === 0) return success(id, "transcribe_audio", { text: "" });
 					const model = resolveHostDictationCandidate(session.settings, session.modelRegistry)?.model;
 					if (model?.api === "openai-transcriptions") {
-						return error(id, "transcribe_audio", "Cloud dictation does not use the local prewarm RPC", "stt_cloud_selected");
+						return error(
+							id,
+							"transcribe_audio",
+							"Cloud dictation does not use the local prewarm RPC",
+							"stt_cloud_selected",
+						);
 					}
 					const modelKey = hostDictationModelKey(model);
 					const language = hostDictationLanguage(session.settings);
@@ -4622,13 +4639,19 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			}
 
 			case "get_transcript_page": {
-				if (session.isStreaming || session.isCompacting || (command.archive !== undefined && session.isBackgroundCompacting))
+				if (
+					session.isStreaming ||
+					session.isCompacting ||
+					(command.archive !== undefined && session.isBackgroundCompacting)
+				)
 					return error(id, "get_transcript_page", RPC_MESSAGES_PAGE_BUSY_ERROR, "session_busy");
 				try {
 					if (command.archive !== undefined) {
 						return success(id, "get_transcript_page", await pageRpcTranscriptArchive(session, command.archive));
 					}
-					const transcript = session.buildTranscriptSessionContext({ transcriptFromLatestCompaction: command.folded });
+					const transcript = session.buildTranscriptSessionContext({
+						transcriptFromLatestCompaction: command.folded,
+					});
 					const messages = attachRpcTranscriptEntryIds(transcript.messages, transcript.messageEntryIds ?? []);
 					return success(
 						id,

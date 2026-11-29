@@ -8,19 +8,8 @@
  */
 import { profile, samplingProfilerStackTraces, startSamplingProfiler } from "bun:jsc";
 
-// Exported by bun:jsc at runtime but not yet declared by bun-types.
+// bun-types declares the sample shape, but not the runtime drain function.
 declare module "bun:jsc" {
-	interface SamplingProfileStackTraces {
-		traces: Array<{
-			timestamp: number;
-			frames: Array<{ name: string; sourceURL?: string; line: number }>;
-		}>;
-	}
-
-	/** Starts sampling with an optional period in microseconds. */
-	function startSamplingProfiler(optionalDirectory: string | undefined, intervalUs: number): void;
-
-	/** Returns the samples recorded since the previous call and clears the profiler's buffer. */
 	function samplingProfilerStackTraces(): SamplingProfileStackTraces;
 }
 

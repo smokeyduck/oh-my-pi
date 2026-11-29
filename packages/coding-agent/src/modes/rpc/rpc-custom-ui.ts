@@ -14,7 +14,10 @@ import { extensionOverlay } from "../controllers/extension-ui-blocks";
 import { firstOfKind, fullscreenMenuView } from "../controllers/selector-views";
 import type { RpcTerminalHost, VirtualTerminalHandle } from "./rpc-terminal";
 
-const CAPABILITIES = detectTerminal({ TERM: "xterm-256color", COLORTERM: "truecolor" }, { platform: "linux" }).capabilities;
+const CAPABILITIES = detectTerminal(
+	{ TERM: "xterm-256color", COLORTERM: "truecolor" },
+	{ platform: "linux" },
+).capabilities;
 
 /** The normal decoder, renderer and frame writer; each virtual terminal owns only its own transport. */
 class HostedTerminal implements TerminalDriver {
@@ -158,7 +161,8 @@ function showHostedView<T>(
 			}
 		}
 	};
-	const onAbort = () => finish(() => reject(options?.signal?.reason ?? new DOMException("Dialog aborted", "AbortError")));
+	const onAbort = () =>
+		finish(() => reject(options?.signal?.reason ?? new DOMException("Dialog aborted", "AbortError")));
 	const handle = host.openVirtual(title, {
 		onInput: data => terminal.feed(data),
 		onResize: (columns, rows) => {
@@ -218,6 +222,7 @@ function showHostedView<T>(
 						return !backend;
 					},
 					close: unmount,
+					isFocused: () => backend !== undefined && surface?.focused() != null,
 				});
 			}
 		})
@@ -232,32 +237,37 @@ export function showHostedComponent<T>(
 	factory: ExtensionCustomFactory<T>,
 	options?: ExtensionCustomOptions,
 ): Promise<T> {
-	return showHostedView<T>(host, title, async ({ done, revision, size, suspend }) => {
-		const output = await factory(
-			{ requestRender: () => revision.set(revision.peek() + 1), size, suspend },
-			extensionTheme(currentTheme()),
-			KeybindingsManager.inMemory(),
-			done,
-		);
-		return {
-			mount: () => {
-				const node = singleNode(
-					extensionOutput(output, {
-						revision,
-						input: true,
-						onError: error => logger.warn("Hosted extension view failed", { error }),
-					}) ?? [],
-				);
-				if (options?.overlay) {
-					return { layer: extensionOverlay(node, options.fullscreen === true, false), focus: node };
-				}
-				return { dock: node, focus: node };
-			},
-			discard: () => {
-				if (output && typeof output === "object" && "dispose" in output) output.dispose?.();
-			},
-		};
-	}, options);
+	return showHostedView<T>(
+		host,
+		title,
+		async ({ done, revision, size, suspend }) => {
+			const output = await factory(
+				{ requestRender: () => revision.set(revision.peek() + 1), size, suspend },
+				extensionTheme(currentTheme()),
+				KeybindingsManager.inMemory(),
+				done,
+			);
+			return {
+				mount: () => {
+					const node = singleNode(
+						extensionOutput(output, {
+							revision,
+							input: true,
+							onError: error => logger.warn("Hosted extension view failed", { error }),
+						}) ?? [],
+					);
+					if (options?.overlay) {
+						return { layer: extensionOverlay(node, options.fullscreen === true, false), focus: node };
+					}
+					return { dock: node, focus: node };
+				},
+				discard: () => {
+					if (output && typeof output === "object" && "dispose" in output) output.dispose?.();
+				},
+			};
+		},
+		options,
+	);
 }
 
 /** Open one of the coding agent's native screens in a host terminal. */

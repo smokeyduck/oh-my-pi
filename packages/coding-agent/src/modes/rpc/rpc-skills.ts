@@ -52,7 +52,13 @@ export async function applyRpcManageSkill(
 		if (discovered.skills.some(skill => skill.name === name)) {
 			throw new Error(`Skill "${name}" already exists. Choose a different name.`);
 		}
-		await writeManagedSkill({ action, name, description: description ?? "", body: body ?? "" });
+		await writeManagedSkill({
+			action,
+			name,
+			description: description ?? "",
+			body: body ?? "",
+			origin: { generator: "manage_skill", sessionId: session.sessionId, project: session.sessionManager.getCwd() },
+		});
 		return { action, name };
 	}
 
@@ -63,7 +69,13 @@ export async function applyRpcManageSkill(
 	if (action === "delete") {
 		await deleteManagedSkill(name);
 	} else {
-		await writeManagedSkill({ action, name, description: description ?? "", body: body ?? "" });
+		await writeManagedSkill({
+			action,
+			name,
+			description: description ?? "",
+			body: body ?? "",
+			origin: { generator: "manage_skill", sessionId: session.sessionId, project: session.sessionManager.getCwd() },
+		});
 	}
 	return { action, name };
 }

@@ -64,8 +64,6 @@ export async function buildRpcSkillsResult(session: AgentSession): Promise<RpcSk
 		...session.skillsSettings,
 		cwd: session.sessionManager.getCwd(),
 		enabled: true,
-		enableCodexUser: true,
-		enableClaudeUser: true,
 		enableClaudeProject: true,
 		enablePiUser: true,
 		enablePiProject: true,

@@ -652,7 +652,6 @@ import {
 	cfgPrewalkInto,
 	cfgProviderAppendOnlyContext,
 	cfgProvidersAnthropicSlowMode,
-	cfgProvidersAntigravityEndpoint,
 	cfgProvidersCacheRetention,
 	cfgProvidersCacheWarming,
 	cfgRetryModelFallback,
@@ -12424,14 +12423,20 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 							{
 								id,
 								...toRestoredQueuedMessage(message),
-							editable: pending && message.role === "user",
+								editable: pending && message.role === "user",
 								timestamp: message.timestamp,
 							},
 						];
 			});
 		return {
-			steering: [...collect(this.agent.peekDeliveringMessages("steering"), false), ...collect(this.agent.peekSteeringQueue())],
-			followUp: [...collect(this.agent.peekDeliveringMessages("followUp"), false), ...collect(this.agent.peekFollowUpQueue())],
+			steering: [
+				...collect(this.agent.peekDeliveringMessages("steering"), false),
+				...collect(this.agent.peekSteeringQueue()),
+			],
+			followUp: [
+				...collect(this.agent.peekDeliveringMessages("followUp"), false),
+				...collect(this.agent.peekFollowUpQueue()),
+			],
 		};
 	}
 

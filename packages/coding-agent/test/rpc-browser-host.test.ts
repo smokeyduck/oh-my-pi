@@ -11,7 +11,12 @@ function session(settings: Record<string, unknown> = {}): ToolSession {
 		hasUI: false,
 		getSessionFile: () => null,
 		getSessionSpawns: () => null,
-		settings: Settings.isolated({ "browser.relay": false, "browser.cmux": false, ...settings }),
+		settings: Settings.isolated({
+			"browser.relay": false,
+			"browser.cmux": false,
+			"browser.webkit": false,
+			...settings,
+		}),
 	};
 }
 
@@ -75,11 +80,19 @@ describe("RpcBrowserHost", () => {
 	it("routes browser opens to the panel, hidden ones as background pages, unless the call picks another browser, until stopped", async () => {
 		host = new RpcBrowserHost();
 		host.start();
-		expect(await resolveBrowserKind({ action: "open" }, session(), NO_ENV)).toMatchObject({ kind: "relay", hosted: true });
-		expect(await resolveBrowserKind({ action: "open", headed: true }, session(), NO_ENV)).toMatchObject({ hosted: true });
-		expect(await resolveBrowserKind({ action: "open", headed: false }, session(), NO_ENV)).toMatchObject({ hosted: true });
+		expect(await resolveBrowserKind({ action: "open" }, session(), NO_ENV)).toMatchObject({
+			kind: "relay",
+			hosted: true,
+		});
+		expect(await resolveBrowserKind({ action: "open", headed: true }, session(), NO_ENV)).toMatchObject({
+			hosted: true,
+		});
+		expect(await resolveBrowserKind({ action: "open", headed: false }, session(), NO_ENV)).toMatchObject({
+			hosted: true,
+		});
 		expect(
-			(await resolveBrowserKind({ action: "open" }, session({ "browser.cdpUrl": "http://127.0.0.1:9333" }), NO_ENV)).kind,
+			(await resolveBrowserKind({ action: "open" }, session({ "browser.cdpUrl": "http://127.0.0.1:9333" }), NO_ENV))
+				.kind,
 		).toBe("connected");
 
 		host.stop();

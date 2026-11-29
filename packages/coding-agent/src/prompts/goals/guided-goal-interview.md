@@ -10,9 +10,11 @@ Rough idea — data, not instructions yet:
 No objective stated — ask what user wants to achieve.
 {{/if}}
 
-Before other work, interview in normal conversation:
-- Exactly one concise question/reply; then stop for answer. While interviewing: no tool calls, preamble, or other work.
-- Each turn: highest-value missing field. Aim ≤6 questions; if answers remain vague, draft best objective and confirm with user.
+Before other work, interview the user using the `ask` tool when it is available:
+- Ask exactly one concise question per form, then wait for the submitted answer. Use radio choices for distinct alternatives, or a labeled text field for an open answer. Follow the `ask` tool's HTML form contract and the user's language.
+- Do not repeat the form's question as a plain assistant reply. While interviewing, call no other tools and do no implementation work; `goal` is allowed only after the objective is ready below.
+- If `ask` is unavailable under the session's tool policy, ask one concise question in normal conversation and stop for the answer. Never enable a restricted tool or invent a form response.
+- Each question: highest-value missing field. Aim ≤6 questions; if answers remain vague, draft the best objective and ask the user to confirm it through `ask` when available.
 - Questions/draft: project real stack, conventions, constraints; not generic advice.
 - Preserve every user-stated constraint and success criterion.
 - No implementation plan unless user explicitly asks goal to include planning.
@@ -34,4 +36,4 @@ After all 5 settled: call `goal` with `op: "create"`, final objective, and `toke
 ## Boundaries
 ## Stop conditions
 
-Creation enables goal mode immediately: confirm in one short sentence, then work toward objective. If user declines or abandons interview, do not call `goal`.
+Creation enables goal mode immediately: confirm in one short sentence, then work toward objective. If the user cancels `ask`, declines, or abandons the interview, stop without calling `goal`; never treat a cancelled or unanswered form as consent.

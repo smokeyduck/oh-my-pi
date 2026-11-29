@@ -6112,10 +6112,8 @@ export class InteractiveMode implements InteractiveModeContext {
 			}
 			this.#guidedGoalInterviewActive = true;
 
-			// The interview is a normal conversation: the kickoff rides in as a
-			// hidden developer message, the agent asks its questions as regular
-			// assistant turns, and the user answers in the ordinary editor. Queue
-			// behind an in-flight run instead of aborting it.
+			// Queue the hidden kickoff behind an in-flight run. The interview uses
+			// ask when permitted, or ordinary conversation without that tool.
 			const kickoff = prompt.render(guidedGoalInterviewPrompt, {
 				initial: rest?.trim() || undefined,
 			});

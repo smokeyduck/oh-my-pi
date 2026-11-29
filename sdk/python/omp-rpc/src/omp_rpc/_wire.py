@@ -280,6 +280,9 @@ class Usage(TypedDict):
     cttl: NotRequired[JsonObject]
     server: NotRequired[JsonObject]
     credits: NotRequired[JsonObject]
+    aiu: NotRequired[JsonObject]
+    aiuMissing: NotRequired[bool]
+    """The model reports AI credits and this call's billing frame never arrived."""
 
 
 ParentIrc = TypedDict("ParentIrc", {"from": "str", "body": "str"})
@@ -962,6 +965,14 @@ class PromptCacheStatus:
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
+class SessionAiu:
+    nano: float
+    """Reported charge in nano-AIU (1e9 = 1 AI credit)."""
+    unknown_calls: int
+    """Calls whose billing frame never arrived; positive makes `nano` a lower bound."""
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
 class SessionStats:
     session_id: str
     user_messages: int
@@ -974,6 +985,8 @@ class SessionStats:
     cost: float
     session_file: str | None = None
     credits: SessionCredits | None = None
+    aiu: SessionAiu | None = None
+    """Server-reported AI credits of the session and its subagent tree."""
     routed_models: dict[str, float] | None = None
     edit_rejections: dict[str, float] | None = None
     """Failed edits by the engine's `errorKind`."""
@@ -1102,6 +1115,22 @@ class LogoutAccount:
     detail: str
     type: Literal["api_key", "oauth"]
     active: bool
+    connection: LogoutAccountConnection | None = None
+    """Present when signing out can also disconnect the account at the provider."""
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
+class LogoutAccountConnection:
+    disconnect_label: str
+    """Label for the action that disconnects the account at the provider."""
+    manage: LogoutAccountLink | None = None
+    """Provider page where the connection can be managed."""
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
+class LogoutAccountLink:
+    label: str
+    url: str
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
@@ -1941,6 +1970,12 @@ class AbortAndDeliverQueueResult:
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
+class ClearContextResult:
+    cleared: bool
+    dropped_count: float
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
 class LiveConnectResult:
     voice: str
     sdp_answer: str
@@ -1955,6 +1990,7 @@ class GetSessionLeaseResult:
 @dataclass(slots=True, frozen=True, kw_only=True)
 class LogoutResult:
     remaining_source: str | None = None
+    sign_out_error: str | None = None
 
 
 UserContent: TypeAlias = TextContent | ImageContent
@@ -2600,6 +2636,14 @@ def parse_prompt_cache_status(value: object, path: str = "PromptCacheStatus") ->
     )
 
 
+def parse_session_aiu(value: object, path: str = "SessionAiu") -> SessionAiu:
+    payload = expect_object(value, path)
+    return SessionAiu(
+        nano=required(payload, "nano", decode_float, path),
+        unknown_calls=required(payload, "unknownCalls", decode_int, path),
+    )
+
+
 def parse_session_stats(value: object, path: str = "SessionStats") -> SessionStats:
     payload = expect_object(value, path)
     return SessionStats(
@@ -2614,6 +2658,7 @@ def parse_session_stats(value: object, path: str = "SessionStats") -> SessionSta
         cost=required(payload, "cost", decode_float, path),
         session_file=optional(payload, "sessionFile", decode_str, path),
         credits=optional(payload, "credits", parse_session_credits, path),
+        aiu=optional(payload, "aiu", parse_session_aiu, path),
         routed_models=optional(payload, "routedModels", record(decode_float), path),
         edit_rejections=optional(payload, "editRejections", record(decode_float), path),
         context_usage=optional(payload, "contextUsage", parse_context_usage, path),
@@ -2752,6 +2797,23 @@ def parse_logout_account(value: object, path: str = "LogoutAccount") -> LogoutAc
         detail=required(payload, "detail", decode_str, path),
         type=required(payload, "type", cast('Decoder[Literal["api_key", "oauth"]]', literal(frozenset({"api_key", "oauth"}))), path),
         active=required(payload, "active", decode_bool, path),
+        connection=optional(payload, "connection", parse_logout_account_connection, path),
+    )
+
+
+def parse_logout_account_connection(value: object, path: str = "LogoutAccountConnection") -> LogoutAccountConnection:
+    payload = expect_object(value, path)
+    return LogoutAccountConnection(
+        disconnect_label=required(payload, "disconnectLabel", decode_str, path),
+        manage=optional(payload, "manage", parse_logout_account_link, path),
+    )
+
+
+def parse_logout_account_link(value: object, path: str = "LogoutAccountLink") -> LogoutAccountLink:
+    payload = expect_object(value, path)
+    return LogoutAccountLink(
+        label=required(payload, "label", decode_str, path),
+        url=required(payload, "url", decode_str, path),
     )
 
 
@@ -3691,6 +3753,14 @@ def parse_abort_and_deliver_queue_result(value: object, path: str = "AbortAndDel
     )
 
 
+def parse_clear_context_result(value: object, path: str = "ClearContextResult") -> ClearContextResult:
+    payload = expect_object(value, path)
+    return ClearContextResult(
+        cleared=required(payload, "cleared", decode_bool, path),
+        dropped_count=required(payload, "droppedCount", decode_float, path),
+    )
+
+
 def parse_live_connect_result(value: object, path: str = "LiveConnectResult") -> LiveConnectResult:
     payload = expect_object(value, path)
     return LiveConnectResult(
@@ -3711,6 +3781,7 @@ def parse_logout_result(value: object, path: str = "LogoutResult") -> LogoutResu
     payload = expect_object(value, path)
     return LogoutResult(
         remaining_source=optional(payload, "remainingSource", decode_str, path),
+        sign_out_error=optional(payload, "signOutError", decode_str, path),
     )
 
 
@@ -3922,6 +3993,11 @@ class WireClient:
         if parent_session is not None:
             params["parentSession"] = parent_session
         return parse_cancellation_result(self._command("new_session", params), "new_session")
+
+    def clear_context(self) -> ClearContextResult:
+        """Clear the conversation in place, as the TUI's `/clear` does: the session id, title, model, settings and transcript file survive. Fails with `session_busy` while a response streams or a foreground bash/eval runs."""
+        params: dict[str, object] = {}
+        return parse_clear_context_result(self._command("clear_context", params), "clear_context")
 
     def open_session(self, session_dir: str | Path, *, provider: str | None = None, model_id: str | None = None) -> OpenSessionResult:
         """Continue the newest non-empty session in a directory, or start a fresh one there. Give provider and modelId together to override the saved model; otherwise an unavailable saved model fails the request."""
@@ -4324,7 +4400,7 @@ class WireClient:
         return required(expect_object(self._command("get_logout_accounts", params), "get_logout_accounts"), "accounts", array(parse_logout_account), "get_logout_accounts")
 
     def logout(self, provider_id: str, credential_id: int) -> LogoutResult:
-        """Remove one stored credential; fails when it is no longer stored. `remainingSource` names auth that still applies."""
+        """Remove one stored credential, revoking it at the provider when one supports it; fails when it is no longer stored. `remainingSource` names auth that still applies; `signOutError` says why the provider's sign-out failed (the credential is removed regardless)."""
         params: dict[str, object] = {}
         params["providerId"] = provider_id
         params["credentialId"] = credential_id
@@ -4662,6 +4738,7 @@ __all__ = [
     "CacheWarmingStartEvent",
     "CancelUiRequest",
     "CancellationResult",
+    "ClearContextResult",
     "CommandOutputEvent",
     "CompactionResult",
     "CompactionSummaryMessage",
@@ -4723,6 +4800,8 @@ __all__ = [
     "LiveTranscriptEvent",
     "LoginProvider",
     "LogoutAccount",
+    "LogoutAccountConnection",
+    "LogoutAccountLink",
     "LogoutResult",
     "ManualCompactionEndEvent",
     "ManualCompactionStartEvent",
@@ -4771,6 +4850,7 @@ __all__ = [
     "RpcNotification",
     "SelectOptionDetail",
     "SelectUiRequest",
+    "SessionAiu",
     "SessionCredits",
     "SessionEntries",
     "SessionInfoUpdateEvent",
@@ -4878,6 +4958,7 @@ __all__ = [
     "parse_cache_warming_start_event",
     "parse_cancel_ui_request",
     "parse_cancellation_result",
+    "parse_clear_context_result",
     "parse_command_output_event",
     "parse_compaction_result",
     "parse_compaction_summary_message",
@@ -4931,6 +5012,8 @@ __all__ = [
     "parse_live_transcript_event",
     "parse_login_provider",
     "parse_logout_account",
+    "parse_logout_account_connection",
+    "parse_logout_account_link",
     "parse_logout_result",
     "parse_manual_compaction_end_event",
     "parse_manual_compaction_start_event",
@@ -4973,6 +5056,7 @@ __all__ = [
     "parse_rpc_frame_error_event",
     "parse_select_option_detail",
     "parse_select_ui_request",
+    "parse_session_aiu",
     "parse_session_credits",
     "parse_session_entries",
     "parse_session_info_update_event",

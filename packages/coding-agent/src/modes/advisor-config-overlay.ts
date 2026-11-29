@@ -7,7 +7,6 @@ import { getAgentDir, getProjectDir } from "@oh-my-pi/pi-utils";
 import type { AdvisorConfigScope } from "../advisor/advisor-config-types";
 import { ADVISOR_DEFAULT_TOOL_NAMES } from "../advisor/advise-tool";
 import {
-	discoverAdvisorConfigs,
 	loadWatchdogConfigFile,
 	resolveAdvisorConfigEditPath,
 	saveWatchdogConfigFile,
@@ -76,17 +75,10 @@ export async function createAdvisorConfigOverlay(
 		loadDoc: async scope => loadWatchdogConfigFile(await resolveAdvisorConfigEditPath(scope, dirs)),
 		save: async (scope, doc) => {
 			await saveWatchdogConfigFile(await resolveAdvisorConfigEditPath(scope, dirs), doc);
-			// Re-discover the merged roster (project + user) so the live advisors
-			// reflect cross-level precedence, not just the edited file.
-			const discovered = await discoverAdvisorConfigs(cwd, agentDir);
-			const count = session.applyAdvisorConfigs(
-				discovered.advisors,
-				discovered.sharedInstructions,
-				discovered.sharedMaxNotesPerUpdate,
-			);
+			const { count, warnings } = await session.reloadAdvisorConfigs();
 			host.advisorsChanged();
-			if (discovered.warnings.length > 0) {
-				host.warn(`WATCHDOG.yml: ${sanitizeDisplayWarnings(discovered.warnings).join("; ")}`);
+			if (warnings.length > 0) {
+				host.warn(`WATCHDOG.yml: ${sanitizeDisplayWarnings(warnings).join("; ")}`);
 			}
 			host.status(
 				count > 0

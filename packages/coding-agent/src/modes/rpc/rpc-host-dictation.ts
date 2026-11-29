@@ -181,6 +181,10 @@ export class RpcHostDictationBridge {
 		return {
 			showWarning: message => notice("warning", message),
 			showStatus: message => notice("status", message),
+			clearStatus: () => {
+				if (generation === this.#generation)
+					this.#output({ type: "host_dictation_notice", level: "status", message: "" });
+			},
 			onStateChange: (state, cloudProvider) => this.#setState(state, generation, cloudProvider),
 		};
 	}

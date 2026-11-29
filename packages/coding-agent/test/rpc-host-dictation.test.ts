@@ -127,6 +127,7 @@ describe("RpcHostDictationBridge", () => {
 			// The stream already committed its words, so stop only drops the unfinished ones.
 			{ type: "host_dictation_text", op: "clear" },
 		]);
+		expect(frames).toContainEqual({ type: "host_dictation_notice", level: "status", message: "" });
 		// Audio after the capture ended reaches no stream.
 		bridge.pushAudio(pcm16Base64([1, 2]));
 		expect(stream.pushed).toHaveLength(1);

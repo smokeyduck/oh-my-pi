@@ -3846,7 +3846,7 @@ export type RpcResponse =
 			type: "response";
 			command: "logout";
 			success: true;
-			data: { remainingSource?: string };
+			data: { remainingSource?: string; signOutError?: string };
 	  }
 
 	// Word prediction

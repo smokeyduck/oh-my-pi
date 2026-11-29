@@ -8,7 +8,7 @@ import {
 	getProjectAgentDir,
 	getProjectConfigDirName,
 } from "@oh-my-pi/pi-utils";
-import { loadCapability, setEnabledProviders } from "../src/capability";
+import { loadCapability } from "../src/capability";
 import { clearCache } from "../src/capability/fs";
 import { type ContextFile, contextFileCapability } from "../src/capability/context-file";
 import { type MCPServer, mcpCapability } from "../src/capability/mcp";
@@ -38,7 +38,6 @@ afterEach(() => {
 		if (value === undefined) delete process.env[key];
 		else process.env[key] = value;
 	}
-	setEnabledProviders([]);
 	clearCache();
 	__resetDirsFromEnvForTests();
 	if (root) fs.rmSync(root, { recursive: true, force: true });
@@ -110,29 +109,34 @@ test("default CLI still loads .omp and standalone MCP", async () => {
 	expect(servers.items.some(server => server.name === "legacy")).toBe(true);
 });
 
-test("foreign project settings stay ambient unless the isolated profile explicitly enables them", async () => {
+test("legacy enabledProviders never imports foreign settings or enables ambient MCP in an isolated profile", async () => {
 	const { cwd, agentDir } = fixture(true);
 	fs.rmSync(path.join(cwd, ".wisa-studio", "config.yml"));
 	const isolated = await Settings.loadReadOnly({ cwd, agentDir });
 	expect(cfgModelRoles.get(isolated).default).not.toBe("legacy-claude/sentinel");
-	fs.writeFileSync(path.join(agentDir, "config.yml"), "enabledProviders:\n  - claude\n");
-	const optedIn = await Settings.loadReadOnly({ cwd, agentDir });
-	expect(cfgModelRoles.get(optedIn).default).toBe("legacy-claude/sentinel");
+	fs.writeFileSync(path.join(agentDir, "config.yml"), "enabledProviders:\n  - claude\n  - mcp-json\n");
+	const legacyProfile = await Settings.loadReadOnly({ cwd, agentDir });
+	expect(cfgModelRoles.get(legacyProfile).default).not.toBe("legacy-claude/sentinel");
+	const profileServers = await loadCapability<MCPServer>(mcpCapability.id, { cwd, agentDir });
+	expect(profileServers.items.some(server => server.name === "legacy")).toBe(false);
 	fs.rmSync(path.join(agentDir, "config.yml"));
-	fs.writeFileSync(path.join(cwd, ".wisa-studio", "config.yml"), "enabledProviders:\n  - claude\n");
-	const projectOptedIn = await Settings.loadReadOnly({ cwd, agentDir });
-	expect(cfgModelRoles.get(projectOptedIn).default).toBe("legacy-claude/sentinel");
+	fs.writeFileSync(path.join(cwd, ".wisa-studio", "config.yml"), "enabledProviders:\n  - claude\n  - mcp-json\n");
+	const legacyProject = await Settings.loadReadOnly({ cwd, agentDir });
+	expect(cfgModelRoles.get(legacyProject).default).not.toBe("legacy-claude/sentinel");
+	const projectServers = await loadCapability<MCPServer>(mcpCapability.id, { cwd, agentDir });
+	expect(projectServers.items.some(server => server.name === "legacy")).toBe(false);
 });
 
-test("native policy preserves explicit source opt-ins and configured overlays", async () => {
+test("native policy permits explicit discovery providers per call and configured overlays", async () => {
 	const { cwd, agentDir } = fixture(true);
 	const overlay = path.join(root!, "explicit.yml");
 	fs.writeFileSync(overlay, "modelRoles:\n  default: explicit/overlay\n");
 	const settings = await Settings.loadReadOnly({ cwd, agentDir, configFiles: [overlay] });
 	expect(cfgModelRoles.get(settings).default).toBe("explicit/overlay");
-	setEnabledProviders(["mcp-json"]);
-	const servers = await loadCapability<MCPServer>(mcpCapability.id, { cwd });
+	const servers = await loadCapability<MCPServer>(mcpCapability.id, { cwd, agentDir, providers: ["mcp-json"] });
 	expect(servers.items.some(server => server.name === "legacy")).toBe(true);
+	const ambient = await loadCapability<MCPServer>(mcpCapability.id, { cwd, agentDir });
+	expect(ambient.items.some(server => server.name === "legacy")).toBe(false);
 });
 
 test("project namespace rejects traversal and absolute paths", () => {

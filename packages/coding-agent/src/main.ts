@@ -1991,8 +1991,20 @@ export async function buildSessionOptions(
 			options.disableExtensionDiscovery = true;
 		}
 	} else if (hostMode === "work") {
-		// Work is still an Agent session. Unavailable or disabled tools are skipped by Core.
-		options.toolNames = ["read", "ask", "computer", "glob", "grep", "todo", "web_search"] satisfies BuiltinToolName[];
+		// Work keeps normal file/command tools alongside desktop interaction; settings still gate each tool.
+		options.toolNames = [
+			"read",
+			"bash",
+			"edit",
+			"write",
+			"eval",
+			"ask",
+			"computer",
+			"glob",
+			"grep",
+			"todo",
+			"web_search",
+		] satisfies BuiltinToolName[];
 		options.restrictToolNames = true;
 	} else if (parsed.tools) {
 		options.toolNames = parsed.tools;

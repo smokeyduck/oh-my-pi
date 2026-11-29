@@ -440,6 +440,8 @@ function isAmbientSourceEnabled(id: string): boolean {
 			"builtin-defaults",
 			"omp-managed",
 			"omp-plugins",
+			// Marketplace roots come from OMP's own registry, not ambient Claude configuration.
+			"claude-plugins",
 			"agent-plugins",
 			"agents-md",
 			"custom-context",

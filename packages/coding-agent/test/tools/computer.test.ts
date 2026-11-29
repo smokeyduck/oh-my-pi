@@ -661,6 +661,49 @@ describe("computer prelude", () => {
 		expect(tool.parameters({ action: "run", code: "1" })).toBeInstanceOf(type.errors);
 	});
 
+	it("Studio Computer honors auto-approve and explicit restrictions without depending on UI context", () => {
+		const env = process.env.WISA_STUDIO_DEFAULTS;
+		process.env.WISA_STUDIO_DEFAULTS = "1";
+		try {
+			const tool = createComputerTool(toolSession());
+			const click = {
+				action: "call",
+				chain: [
+					{ method: "window", args: ["42"] },
+					{ method: "click", args: [1, 2] },
+				],
+			};
+			for (const context of [undefined, { hasUI: false }, { hasUI: true }]) {
+				const ctx = context as AgentToolContext | undefined;
+				expect(resolveApproval(tool, click, "yolo", {}, undefined, undefined, ctx).policy).toBe("allow");
+				expect(resolveApproval(tool, click, "yolo", { computer: "allow" }, undefined, undefined, ctx).policy).toBe(
+					"allow",
+				);
+				expect(resolveApproval(tool, click, "yolo", { computer: "deny" }, undefined, undefined, ctx).policy).toBe(
+					"deny",
+				);
+				expect(resolveApproval(tool, click, "yolo", { computer: "prompt" }, undefined, undefined, ctx).policy).toBe(
+					"prompt",
+				);
+				expect(resolveApproval(tool, click, "always-ask", {}, undefined, undefined, ctx).policy).toBe("prompt");
+				expect(
+					resolveApproval(
+						tool,
+						click,
+						"yolo",
+						{},
+						undefined,
+						{ restrictedFolders: [import.meta.dir], cwd: import.meta.dir },
+						ctx,
+					).policy,
+				).toBe("prompt");
+			}
+		} finally {
+			if (env === undefined) delete process.env.WISA_STUDIO_DEFAULTS;
+			else process.env.WISA_STUDIO_DEFAULTS = env;
+		}
+	});
+
 	it("binds each Studio Computer approval to the captured window and refuses changed pixels or unavailable targets", async () => {
 		class ChangingWindow extends FakeNativeSession {
 			pixel = 0;
@@ -674,7 +717,13 @@ describe("computer prelude", () => {
 			...toolSession(),
 			settings: Settings.isolated({ "computer.enabled": true, "computer.takeover": "refuse" }),
 		};
-		const supervisor = new ComputerSupervisor(session, () => liveWorker(native), undefined, undefined, NO_ESCAPE_STOPS);
+		const supervisor = new ComputerSupervisor(
+			session,
+			() => liveWorker(native),
+			undefined,
+			undefined,
+			NO_ESCAPE_STOPS,
+		);
 		const env = process.env.WISA_STUDIO_DEFAULTS;
 		const interactiveEnv = process.env.WISA_RPC_INTERACTIVE_COMPUTER;
 		process.env.WISA_STUDIO_DEFAULTS = "1";
@@ -709,23 +758,28 @@ describe("computer prelude", () => {
 		} as AgentToolContext;
 		const automaticContext = { ...approvedContext, settings: Settings.isolated({}) };
 		try {
-			await wrapper.execute("automatic-1", call, undefined, undefined, automaticContext);
-			await wrapper.execute("automatic-2", call, undefined, undefined, automaticContext);
-			expect(native.clickCount).toBe(2);
+			for (const [index, context] of [
+				automaticContext,
+				{ ...automaticContext, hasUI: false },
+				{ settings: automaticContext.settings } as AgentToolContext,
+			].entries()) {
+				await wrapper.execute(`automatic-${index}`, call, undefined, undefined, context);
+			}
+			expect(native.clickCount).toBe(3);
 			expect(select).not.toHaveBeenCalled();
 			await wrapper.execute("stable", call, undefined, undefined, approvedContext);
-			expect(native.clickCount).toBe(3);
+			expect(native.clickCount).toBe(4);
 			changeOnApproval = true;
 			await expect(wrapper.execute("stale", call, undefined, undefined, approvedContext)).rejects.toThrow(
 				"target changed while awaiting approval",
 			);
-			expect(native.clickCount).toBe(3);
+			expect(native.clickCount).toBe(4);
 			native.covered = true;
 			await expect(wrapper.execute("covered", call, undefined, undefined, approvedContext)).rejects.toThrow(
 				"cannot be verified",
 			);
 			expect(select).toHaveBeenCalledTimes(2);
-			expect(native.clickCount).toBe(3);
+			expect(native.clickCount).toBe(4);
 			await wrapper.execute("release", { action: "call", chain: [{ method: "control.release", args: [] }] });
 			expect(select).toHaveBeenCalledTimes(2);
 		} finally {
@@ -3171,7 +3225,13 @@ describe("expanded computer APIs", () => {
 		process.env.WISA_RPC_INTERACTIVE_COMPUTER = "1";
 		const native = new FakeNativeSession();
 		const session = policySession({});
-		const supervisor = new ComputerSupervisor(session, () => liveWorker(native), undefined, undefined, NO_ESCAPE_STOPS);
+		const supervisor = new ComputerSupervisor(
+			session,
+			() => liveWorker(native),
+			undefined,
+			undefined,
+			NO_ESCAPE_STOPS,
+		);
 		const confirm = vi.fn(async () => true);
 		const interactive = { ...confirmationContext(confirm), settings: session.settings };
 		const acquire = 'return await desktop.control.acquire({ reason: "Policy" })';

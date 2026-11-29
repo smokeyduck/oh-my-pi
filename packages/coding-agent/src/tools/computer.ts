@@ -221,7 +221,7 @@ export function createComputerTool(
 			return `${directComputerDescription}\n\n${renderComputerPrompt(computerUsePrompt, cfgComputerTakeover.get(session.settings), true)}`;
 		},
 		parameters: getComputerToolSchema(),
-		approval: (args, context) => {
+		approval: args => {
 			const tier = computerApproval(args);
 			if (args && typeof args === "object") {
 				if ("action" in args && args.action === "close") return "read";
@@ -235,7 +235,8 @@ export function createComputerTool(
 					return "read";
 				}
 			}
-			if (isInteractiveStudioComputer(context)) return tier;
+			// Studio uses ordinary tool policy even when a bridge or child has no UI context.
+			if (guardApproval) return tier;
 			return tier === "read" ? "read" : { tier: "exec", policy: "prompt", reason: "Desktop input or mutation" };
 		},
 		bindApprovalTargets: async (args, signal) => {
@@ -249,7 +250,9 @@ export function createComputerTool(
 			const snapshot = buildComputerSnapshot(session, true);
 			if (
 				snapshot.takeover === "refuse" &&
-				(target?.method === "desktop" || target?.method === "display" || params.chain[0]?.method === "control.acquire")
+				(target?.method === "desktop" ||
+					target?.method === "display" ||
+					params.chain[0]?.method === "control.acquire")
 			) {
 				throw new ToolError(
 					'Foreground desktop input is disabled by computer.takeover: "refuse". Use a window target.',
@@ -272,11 +275,11 @@ export function createComputerTool(
 					? `${step.method}(<hidden>)`
 					: `${step.method}(${step.args.map(arg => JSON.stringify(arg)).join(", ")})`,
 			);
-			const safeLine = (text: string) => sanitizeText(text).replace(/[\r\n\t]/g, " ").slice(0, 320);
-			return [
-				...(state ? [`Target: ${safeLine(state.label)}`] : []),
-				`Action: ${safeLine(parts.join("."))}`,
-			];
+			const safeLine = (text: string) =>
+				sanitizeText(text)
+					.replace(/[\r\n\t]/g, " ")
+					.slice(0, 320);
+			return [...(state ? [`Target: ${safeLine(state.label)}`] : []), `Action: ${safeLine(parts.join("."))}`];
 		},
 		execute: async (_id, params, signal, _onUpdate, context) => {
 			if (!cfgComputerEnabled.get(session.settings)) throw new ToolError("Computer use is disabled.");
@@ -288,13 +291,16 @@ export function createComputerTool(
 				if (target) {
 					const approved = approvals.get(params);
 					approvals.delete(params);
-					if (approved ? approved.chain !== JSON.stringify(params.chain) : !isInteractiveStudioComputer(context)) {
+					if (approved && approved.chain !== JSON.stringify(params.chain)) {
 						throw new ToolError("Desktop input has no matching approval target; no input was sent.");
 					}
 					if (approved) {
 						binding = { target, expected: approved.state };
 						if (approved.state.windowId) {
-							params = { ...params, chain: [{ method: "window", args: [approved.state.windowId] }, params.chain[1]!] };
+							params = {
+								...params,
+								chain: [{ method: "window", args: [approved.state.windowId] }, params.chain[1]!],
+							};
 						}
 					}
 				}

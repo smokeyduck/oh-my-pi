@@ -3536,6 +3536,12 @@ pub struct SessionAiu {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionUsedModel {
+	pub provider: String,
+	pub model: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionStats {
 	#[serde(rename = "sessionId")]
 	pub session_id: String,
@@ -3562,6 +3568,9 @@ pub struct SessionStats {
 	pub aiu: Option<SessionAiu>,
 	#[serde(rename = "routedModels", default, skip_serializing_if = "Option::is_none")]
 	pub routed_models: Option<BTreeMap<String, f64>>,
+	/// Models with recorded usage in the session journal.
+	#[serde(rename = "usedModels", default, skip_serializing_if = "Option::is_none")]
+	pub used_models: Option<Vec<SessionUsedModel>>,
 	/// Failed edits by the engine's `errorKind`.
 	#[serde(rename = "editRejections", default, skip_serializing_if = "Option::is_none")]
 	pub edit_rejections: Option<BTreeMap<String, f64>>,

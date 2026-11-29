@@ -249,6 +249,7 @@ export class SessionStatsTracker {
 			sessionFile: this.#host.sessionManager.getSessionFile(),
 			sessionId: this.#host.sessionManager.getSessionId(),
 			history: { ...this.#host.sessionManager.getUsageStatistics(), sampledAt: Date.now() },
+			usedModels: this.#host.sessionManager.getUsedModels(),
 			userMessages,
 			assistantMessages,
 			toolCalls,

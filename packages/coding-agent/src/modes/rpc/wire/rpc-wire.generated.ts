@@ -788,6 +788,11 @@ export interface SessionAiu {
 	unknownCalls: number;
 }
 
+export interface SessionUsedModel {
+	provider: string;
+	model: string;
+}
+
 export interface SessionStats {
 	sessionId: string;
 	userMessages: number;
@@ -803,6 +808,8 @@ export interface SessionStats {
 	/** Server-reported AI credits of the session and its subagent tree. */
 	aiu?: SessionAiu;
 	routedModels?: Record<string, number>;
+	/** Models with recorded usage in the session journal. */
+	usedModels?: SessionUsedModel[];
 	/** Failed edits by the engine's `errorKind`. */
 	editRejections?: Record<string, number>;
 	contextUsage?: ContextUsage;

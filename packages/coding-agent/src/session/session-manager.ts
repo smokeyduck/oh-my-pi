@@ -31,7 +31,7 @@ import {
 import { isTaskToolDetails, type StructuredSubagentSchemaMode } from "../task/task-details";
 import type { ConfiguredThinkingLevel } from "../utils/render-utils";
 import { isUserRequestEntry } from "./transcript/transcript-entry";
-import { type AiuCall, callAiu } from "./aiu-billing";
+import { callAiu } from "./aiu-billing";
 import type { SessionTreePosition } from "../modes/view-model/status-line/host";
 import * as snapcompact from "@oh-my-pi/snapcompact";
 import { moveFileAcrossDevices } from "../utils/atomic-file";
@@ -647,6 +647,7 @@ export class SessionEntryIndex {
 	#labels = new Map<string, string>();
 	#leaf: string | null = null;
 	#usage = emptyUsageStatistics();
+	#usedModels = new Map<string, Set<string>>();
 	// Branch memo: getBranch() walks leaf-to-root per call (array + Set +
 	// reverse) on per-frame/per-turn paths. The branch only changes on
 	// insert/rebuild/setLeaf, so cache the array keyed on (leaf, generation).
@@ -671,6 +672,7 @@ export class SessionEntryIndex {
 		this.#labels.clear();
 		this.#leaf = null;
 		this.#usage = emptyUsageStatistics();
+		this.#usedModels.clear();
 		this.#generation++;
 		this.#branchCache = undefined;
 	}
@@ -728,12 +730,18 @@ export class SessionEntryIndex {
 			this.#usage.subagentCost += usage.cost.total;
 		}
 		// Credits count only where calls are recorded; a reset fork's copies had theirs cleared.
-		const call: AiuCall | undefined =
+		const call =
 			entry.type === "model_usage"
 				? entry
 				: entry.type === "message" && entry.message.role === "assistant"
 					? entry.message
 					: undefined;
+		if (call && usage && (usage.totalTokens > 0 || usage.cost.total > 0)) {
+			const model = "upstreamModel" in call ? (call.upstreamModel ?? call.model) : call.model;
+			let models = this.#usedModels.get(call.provider);
+			if (!models) this.#usedModels.set(call.provider, (models = new Set()));
+			models.add(model);
+		}
 		const aiu = call ? callAiu(call) : undefined;
 		if (aiu === "unknown") this.#usage.aiuUnknownCalls++;
 		else if (aiu !== undefined) this.#usage.aiuNano += aiu;
@@ -849,6 +857,14 @@ export class SessionEntryIndex {
 
 	usageSnapshot(): UsageStatistics {
 		return { ...this.#usage };
+	}
+
+	usedModelsSnapshot(): Array<{ provider: string; model: string }> {
+		const models: Array<{ provider: string; model: string }> = [];
+		for (const [provider, ids] of this.#usedModels) {
+			for (const model of ids) models.push({ provider, model });
+		}
+		return models;
 	}
 
 	pathTo(id: string | null | undefined = this.#leaf): SessionEntry[] {
@@ -3396,6 +3412,11 @@ export class SessionManager {
 
 	getUsageStatistics(): UsageStatistics {
 		return this.#index.usageSnapshot();
+	}
+
+	/** Models with recorded usage anywhere in this journal, including before compaction. */
+	getUsedModels(): Array<{ provider: string; model: string }> {
+		return this.#index.usedModelsSnapshot();
 	}
 
 	/**

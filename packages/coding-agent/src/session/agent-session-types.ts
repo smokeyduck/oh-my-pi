@@ -662,6 +662,8 @@ export interface SessionStats {
 	aiu?: AiuTotals;
 	/** Concrete provider-routed model ids with finalized turn counts. */
 	routedModels?: Record<string, number>;
+	/** Models with recorded token/cost usage across the entire journal, not just the active context. */
+	usedModels?: Array<{ provider: string; model: string }>;
 	/** Failed edits by the engine's `errorKind`. */
 	editRejections?: Record<string, number>;
 	contextUsage?: ContextUsage;

@@ -213,10 +213,37 @@ it("keeps Work restricted without converting it to Chat or overriding tool setti
 		expect(manager.getHeader()?.kind).not.toBe("chat");
 		const workToolSession = { ...toolSession, restrictToolNames: work.restrictToolNames };
 		const workPlan = await resolveBuiltinToolPlan(workToolSession, work.toolNames);
-		expect(workPlan.names).toEqual(["read", "ask", "computer", "glob", "grep", "todo", "web_search"]);
+		expect(workPlan.names).toEqual([
+			"read",
+			"bash",
+			"edit",
+			"write",
+			"eval",
+			"ask",
+			"computer",
+			"glob",
+			"grep",
+			"todo",
+			"web_search",
+		]);
+		const workTools = await createTools(workToolSession, work.toolNames);
+		expect(workTools.map(tool => tool.name)).toEqual(workPlan.names);
 		cfgComputerEnabled.override(settings, false);
 		const computerOff = await resolveBuiltinToolPlan(workToolSession, work.toolNames);
-		expect(computerOff.names).toEqual(["read", "ask", "glob", "grep", "todo", "web_search"]);
+		expect(computerOff.names).toEqual([
+			"read",
+			"bash",
+			"edit",
+			"write",
+			"eval",
+			"ask",
+			"glob",
+			"grep",
+			"todo",
+			"web_search",
+		]);
+		const computerOffTools = await createTools({ ...toolSession, restrictToolNames: true }, work.toolNames);
+		expect(computerOffTools.map(tool => tool.name)).toEqual(computerOff.names);
 		for (const flag of ["--no-tools", "--chat"]) {
 			const restricted = await buildSessionOptions(
 				parseArgs(["--mode", "rpc-ui", flag]),
@@ -227,6 +254,11 @@ it("keeps Work restricted without converting it to Chat or overriding tool setti
 			);
 			expect(restricted.toolNames).toEqual([]);
 			expect(restricted.restrictToolNames).toBe(true);
+			const restrictedTools = await createTools(
+				{ ...toolSession, restrictToolNames: restricted.restrictToolNames },
+				restricted.toolNames,
+			);
+			expect(restrictedTools).toEqual([]);
 		}
 
 		const cli = await buildSessionOptions(parseArgs([]), [], manager, registry, settings);
@@ -237,6 +269,11 @@ it("keeps Work restricted without converting it to Chat or overriding tool setti
 		expect(hostOnly.toolNames).toEqual([]);
 		expect(hostOnly.restrictToolNames).toBe(true);
 		expect(hostOnly.disableExtensionDiscovery).toBe(true);
+		const hostOnlyTools = await createTools(
+			{ ...toolSession, restrictToolNames: hostOnly.restrictToolNames },
+			hostOnly.toolNames,
+		);
+		expect(hostOnlyTools).toEqual([]);
 
 		delete process.env.WISA_RPC_HOST_MODE;
 		const coding = await buildSessionOptions(gui, [], manager, registry, settings);
@@ -245,6 +282,8 @@ it("keeps Work restricted without converting it to Chat or overriding tool setti
 		const codingPlan = await resolveBuiltinToolPlan(toolSession, coding.toolNames);
 		expect(codingPlan.names).toContain("bash");
 		expect(codingPlan.names).toContain("edit");
+		expect(codingPlan.names).toContain("write");
+		expect(codingPlan.names).toContain("eval");
 	} finally {
 		if (oldHostMode === undefined) delete process.env.WISA_RPC_HOST_MODE;
 		else process.env.WISA_RPC_HOST_MODE = oldHostMode;

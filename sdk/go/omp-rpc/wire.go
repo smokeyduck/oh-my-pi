@@ -3466,6 +3466,27 @@ func (v *SessionAiu) decodeFrom(raw map[string]json.RawMessage) error {
 	return nil
 }
 
+type SessionUsedModel struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+}
+
+func (v *SessionUsedModel) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "SessionUsedModel", v.decodeFrom)
+}
+
+func (v *SessionUsedModel) decodeFrom(raw map[string]json.RawMessage) error {
+	var out SessionUsedModel
+	d := fieldDecoder{raw: raw, owner: "SessionUsedModel"}
+	d.required("provider", &out.Provider)
+	d.required("model", &out.Model)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
 type SessionStats struct {
 	SessionID         string          `json:"sessionId"`
 	UserMessages      int64           `json:"userMessages"`
@@ -3481,6 +3502,8 @@ type SessionStats struct {
 	// Server-reported AI credits of the session and its subagent tree.
 	Aiu          *SessionAiu        `json:"aiu,omitempty"`
 	RoutedModels map[string]float64 `json:"routedModels,omitempty"`
+	// Models with recorded usage in the session journal.
+	UsedModels []SessionUsedModel `json:"usedModels,omitempty"`
 	// Failed edits by the engine's `errorKind`.
 	EditRejections map[string]float64 `json:"editRejections,omitempty"`
 	ContextUsage   *ContextUsage      `json:"contextUsage,omitempty"`
@@ -3508,6 +3531,7 @@ func (v *SessionStats) decodeFrom(raw map[string]json.RawMessage) error {
 	d.optional("credits", &out.Credits)
 	d.optional("aiu", &out.Aiu)
 	d.optional("routedModels", &out.RoutedModels)
+	d.optional("usedModels", &out.UsedModels)
 	d.optional("editRejections", &out.EditRejections)
 	d.optional("contextUsage", &out.ContextUsage)
 	d.optional("promptCache", &out.PromptCache)

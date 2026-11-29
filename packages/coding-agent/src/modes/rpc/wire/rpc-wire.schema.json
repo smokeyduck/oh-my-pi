@@ -3624,6 +3624,21 @@
 				"unknownCalls"
 			]
 		},
+		"SessionUsedModel": {
+			"type": "object",
+			"properties": {
+				"provider": {
+					"type": "string"
+				},
+				"model": {
+					"type": "string"
+				}
+			},
+			"required": [
+				"provider",
+				"model"
+			]
+		},
 		"SessionStats": {
 			"type": "object",
 			"properties": {
@@ -3670,6 +3685,13 @@
 					"additionalProperties": {
 						"type": "number"
 					}
+				},
+				"usedModels": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/SessionUsedModel"
+					},
+					"description": "Models with recorded usage in the session journal."
 				},
 				"editRejections": {
 					"type": "object",

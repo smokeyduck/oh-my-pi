@@ -108,11 +108,11 @@ export const stateDefs = {
 			"ConfiguredThinkingLevel",
 			"The user's thinking selector, which may not pin a concrete effort.",
 		),
-		"thinkingLevels?": doc(
-			"ConfiguredThinkingLevel[]",
-			"Selectors the active model accepts.",
+		"thinkingLevels?": doc("ConfiguredThinkingLevel[]", "Selectors the active model accepts."),
+		"thinkingAutoMode?": doc(
+			"'provider'",
+			"`auto` delegates to the provider instead of running the client classifier.",
 		),
-		"thinkingAutoMode?": doc("'provider'", "`auto` delegates to the provider instead of running the client classifier."),
 		isStreaming: absentAs("boolean", false),
 		isCompacting: absentAs("boolean", false),
 		isBackgroundCompacting: absentAs("boolean", false),
@@ -364,6 +364,7 @@ export const stateDefs = {
 			"Calls whose billing frame never arrived; positive makes `nano` a lower bound.",
 		),
 	},
+	SessionUsedModel: { provider: "string", model: "string" },
 	SessionStats: {
 		"sessionFile?": "string",
 		sessionId: "string",
@@ -378,6 +379,7 @@ export const stateDefs = {
 		"credits?": "SessionCredits",
 		"aiu?": doc("SessionAiu", "Server-reported AI credits of the session and its subagent tree."),
 		"routedModels?": "Record<string, number>",
+		"usedModels?": doc("SessionUsedModel[]", "Models with recorded usage in the session journal."),
 		"editRejections?": doc("Record<string, number>", "Failed edits by the engine's `errorKind`."),
 		"contextUsage?": "ContextUsage",
 		"promptCache?": doc(

@@ -973,6 +973,12 @@ class SessionAiu:
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
+class SessionUsedModel:
+    provider: str
+    model: str
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
 class SessionStats:
     session_id: str
     user_messages: int
@@ -988,6 +994,8 @@ class SessionStats:
     aiu: SessionAiu | None = None
     """Server-reported AI credits of the session and its subagent tree."""
     routed_models: dict[str, float] | None = None
+    used_models: tuple[SessionUsedModel, ...] | None = None
+    """Models with recorded usage in the session journal."""
     edit_rejections: dict[str, float] | None = None
     """Failed edits by the engine's `errorKind`."""
     context_usage: ContextUsage | None = None
@@ -2644,6 +2652,14 @@ def parse_session_aiu(value: object, path: str = "SessionAiu") -> SessionAiu:
     )
 
 
+def parse_session_used_model(value: object, path: str = "SessionUsedModel") -> SessionUsedModel:
+    payload = expect_object(value, path)
+    return SessionUsedModel(
+        provider=required(payload, "provider", decode_str, path),
+        model=required(payload, "model", decode_str, path),
+    )
+
+
 def parse_session_stats(value: object, path: str = "SessionStats") -> SessionStats:
     payload = expect_object(value, path)
     return SessionStats(
@@ -2660,6 +2676,7 @@ def parse_session_stats(value: object, path: str = "SessionStats") -> SessionSta
         credits=optional(payload, "credits", parse_session_credits, path),
         aiu=optional(payload, "aiu", parse_session_aiu, path),
         routed_models=optional(payload, "routedModels", record(decode_float), path),
+        used_models=optional(payload, "usedModels", array(parse_session_used_model), path),
         edit_rejections=optional(payload, "editRejections", record(decode_float), path),
         context_usage=optional(payload, "contextUsage", parse_context_usage, path),
         prompt_cache=optional(payload, "promptCache", parse_prompt_cache_status, path),
@@ -4858,6 +4875,7 @@ __all__ = [
     "SessionState",
     "SessionStats",
     "SessionTree",
+    "SessionUsedModel",
     "SetEditorTextUiRequest",
     "SetStatusUiRequest",
     "SetTitleUiRequest",
@@ -5064,6 +5082,7 @@ __all__ = [
     "parse_session_state",
     "parse_session_stats",
     "parse_session_tree",
+    "parse_session_used_model",
     "parse_set_editor_text_ui_request",
     "parse_set_status_ui_request",
     "parse_set_title_ui_request",

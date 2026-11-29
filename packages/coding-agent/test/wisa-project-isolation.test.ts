@@ -5,6 +5,7 @@ import * as path from "node:path";
 import {
 	__resetDirsFromEnvForTests,
 	getConfigRootDir,
+	getPluginsDir,
 	getProjectAgentDir,
 	getProjectConfigDirName,
 } from "@oh-my-pi/pi-utils";
@@ -12,6 +13,7 @@ import { loadCapability } from "../src/capability";
 import { clearCache } from "../src/capability/fs";
 import { type ContextFile, contextFileCapability } from "../src/capability/context-file";
 import { type MCPServer, mcpCapability } from "../src/capability/mcp";
+import { type SlashCommand, slashCommandCapability } from "../src/capability/slash-command";
 import { Settings } from "../src/config/settings";
 import { cfgModelRoles } from "../src/config/model-settings";
 import { resolveActiveProjectRegistryPath } from "../src/discovery/helpers";
@@ -98,6 +100,31 @@ test("WISA ignores old project settings and ambient MCP; preserves instructions 
 	expect(fs.readFileSync(path.join(cwd, ".wisa-studio", "config.yml"), "utf8")).toContain("wisa/saved");
 	const reloaded = await Settings.loadReadOnly({ cwd, agentDir });
 	expect(cfgModelRoles.get(reloaded).default).toBe("wisa/saved");
+});
+
+test("native policy loads explicitly installed marketplace commands without ambient Claude commands", async () => {
+	const { cwd } = fixture(true);
+	const pluginsDir = getPluginsDir();
+	const installPath = path.join(pluginsDir, "cache", "brief");
+	fs.mkdirSync(path.join(installPath, ".claude-plugin"), { recursive: true });
+	fs.mkdirSync(path.join(installPath, "commands"));
+	fs.writeFileSync(
+		path.join(installPath, ".claude-plugin", "plugin.json"),
+		JSON.stringify({ name: "brief", version: "1.0.0" }),
+	);
+	fs.writeFileSync(path.join(installPath, "commands", "handoff.md"), "Summarize verified work.");
+	fs.writeFileSync(
+		path.join(pluginsDir, "installed_plugins.json"),
+		JSON.stringify({
+			version: 2,
+			plugins: { "brief@local": [{ scope: "user", installPath, version: "1.0.0" }] },
+		}),
+	);
+	fs.mkdirSync(path.join(cwd, ".claude", "commands"));
+	fs.writeFileSync(path.join(cwd, ".claude", "commands", "foreign.md"), "Do not import ambient commands.");
+	const commands = await loadCapability<SlashCommand>(slashCommandCapability.id, { cwd });
+	expect(commands.items.some(command => command.name === "brief:handoff")).toBe(true);
+	expect(commands.items.some(command => command.name === "foreign")).toBe(false);
 });
 
 test("default CLI still loads .omp and standalone MCP", async () => {

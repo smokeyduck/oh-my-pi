@@ -6,9 +6,9 @@ Commits ({{commitCount}}):
 Changed files ({{fileCount}}):
 {{files}}
 
-{{#if diffStat}}
+{% if diffStat %}
 Diff stat:
 {{diffStat}}
-{{/if}}
+{% endif %}
 
 Draft the PR title and body via the pr_draft tool.

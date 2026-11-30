@@ -197,15 +197,16 @@ describe("applyRpcQueueEdit", () => {
 				voiceLanguage: "vi",
 				content: [{ type: "text", text: "spoken after edit" }],
 			});
+			if (typed?.role !== "user") throw new Error("Expected the typed follow-up to be a user message");
 			expect(typed).not.toHaveProperty("voiceLanguage");
-			const modelMessages = convertToLlm([spoken!, typed!]);
+			const modelMessages = convertToLlm([spoken!, typed]);
 			expect(modelMessages[0]).toMatchObject({
 				content: [
 					{ type: "text", text: expect.stringContaining("Voice Mode / spoken input: confirmed language vi") },
 					{ type: "text", text: "spoken after edit" },
 				],
 			});
-			expect(modelMessages[1]).toEqual(typed!);
+			expect(modelMessages[1]).toEqual(typed);
 			expect(spoken).toMatchObject({ content: [{ type: "text", text: "spoken after edit" }] });
 			applyRpcQueueClear(session);
 		});

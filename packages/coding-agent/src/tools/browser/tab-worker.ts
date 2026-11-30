@@ -1579,7 +1579,7 @@ async function createTrackedPage(
 		// A browser relay (the omp app's browser panel) announces pages but no
 		// browser target; create through the root connection, which it serves.
 		const page = await browser.newPage({ background });
-		reportTarget(await targetIdForPage(page));
+		reportTarget(await targetIdForTarget(page.target()));
 		return page;
 	} else {
 		const session = await browser.target().createCDPSession();

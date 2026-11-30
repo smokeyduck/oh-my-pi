@@ -13,8 +13,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { type PtyRunResult, PtySession } from "@oh-my-pi/pi-natives";
 import { isFullyQualifiedPath, logger, procmgr } from "@oh-my-pi/pi-utils";
+import type { Terminal } from "@oh-my-pi/pi-utils/vterm";
 import type { InteractiveTerminalHost, InteractiveTerminalRequest } from "../../extensibility/extensions/types";
-import { loadXtermTerminal } from "../../tools/terminal-output";
 import type { RpcTerminalFrame, RpcTerminalInfo, RpcTerminalSnapshot } from "./rpc-types";
 
 /** Coalescing window for `terminal_output` frames. */
@@ -153,13 +153,16 @@ function commandTitle(command: string): string {
 	return firstLine.length > 80 ? `${firstLine.slice(0, 79)}…` : firstLine;
 }
 
+let terminalConstructor: Promise<typeof Terminal> | undefined;
+
 /**
  * `data` as a person sees it: replayed through a terminal emulator `cols` wide,
  * so cursor moves, line edits, and redraws resolve to what is on screen. One
  * entry per line (soft-wrapped rows joined), trailing blank lines dropped.
  */
 export async function renderTerminalLines(data: string, cols: number, rows: number): Promise<string[]> {
-	const Terminal = await loadXtermTerminal();
+	terminalConstructor ??= import("@oh-my-pi/pi-utils/vterm").then(module => module.Terminal);
+	const Terminal = await terminalConstructor;
 	const term = new Terminal({ cols, rows, scrollback: READ_SCROLLBACK_ROWS, allowProposedApi: true });
 	try {
 		term.write(data);

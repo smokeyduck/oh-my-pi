@@ -108,7 +108,7 @@ describe("session title source persistence", () => {
 	});
 
 	it("renames an idle stored session without adopting it", async () => {
-		const storage = new CountingTitleSlotStorage();
+		const storage = new FileSessionStorage();
 		const session = SessionManager.create(cwd, undefined, storage);
 		session.appendMessage({ role: "user", content: "hello", timestamp: 1 });
 		await session.setSessionName("Old title", "auto");
@@ -129,5 +129,6 @@ describe("session title source persistence", () => {
 		const titleChanges = entries.filter(entry => entry.type === TITLE_CHANGE_ENTRY_TYPE);
 		expect(titleChanges.at(-1)?.title).toBe("Renamed idle task");
 		expect(titleChanges.at(-1)?.trigger).toBe("external-rename");
+		await reopened.close();
 	});
 });

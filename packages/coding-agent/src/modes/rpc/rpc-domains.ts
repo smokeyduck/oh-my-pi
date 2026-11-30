@@ -5,7 +5,7 @@
  * mutation of settings, registries, or runtime state.
  */
 import * as fs from "node:fs/promises";
-import { getMCPConfigPath, logger } from "@oh-my-pi/pi-utils";
+import { getMCPConfigPath, logger, prompt } from "@oh-my-pi/pi-utils";
 import { MANAGED_SKILLS_PROVIDER_ID } from "../../autolearn/managed-skills";
 import { type Hook, hookCapability } from "../../capability/hook";
 import { templateUsesInlineArgPlaceholders } from "../../config/prompt-templates";
@@ -313,12 +313,16 @@ export async function buildRpcMarketplacesResult(session: AgentSession): Promise
  * only surfaces whether the body consumes args inline.
  */
 export function buildRpcPromptTemplatesResult(session: AgentSession): RpcPromptTemplatesResult {
-	const templates = session.promptTemplates.map(template => ({
-		name: template.name,
-		description: template.description,
-		source: template.source,
-		argumentHint: templateUsesInlineArgPlaceholders(template.content) ? "[arguments]" : undefined,
-	}));
+	const templates = session.promptTemplates.map(template => {
+		let argumentHint: string | undefined;
+		try {
+			if (templateUsesInlineArgPlaceholders(template.content)) argumentHint = "[arguments]";
+		} catch (error) {
+			// A malformed template still belongs in the list; invocation reports the syntax error.
+			if (!(error instanceof prompt.TemplateError)) throw error;
+		}
+		return { name: template.name, description: template.description, source: template.source, argumentHint };
+	});
 	return { templates };
 }
 

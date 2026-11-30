@@ -8,6 +8,7 @@ export const cfgBrowserEnabled = register({
 	id: "browser.enabled",
 	type: "boolean",
 	default: true,
+	env: { name: "WISA_BROWSEROS_ONLY", parse: value => (value === "1" ? false : undefined) },
 	ui: {
 		tab: "tools",
 		group: "Available Tools",

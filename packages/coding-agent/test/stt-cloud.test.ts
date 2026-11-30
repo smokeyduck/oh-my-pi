@@ -132,31 +132,21 @@ describe("STTController cloud transcription", () => {
 	});
 
 	it("keeps a host capture's override for cloud transcription without changing future captures", async () => {
-		const model = getBundledModel("openai", "whisper-1");
 		settings.setModelRole("dictation", "openai/whisper-1");
 		cfgSttLanguage.set(settings, "vi");
 		const transcribe = vi.spyOn(transcription, "transcribeAudio").mockResolvedValue({
 			text: "cloud transcript",
 			usage: ZERO_USAGE,
 		});
-		let onAudio: ((error: Error | null, samples: Float32Array) => void) | undefined;
-		controller = new STTController(
-			callback => {
-				onAudio = callback;
-				return { stop: vi.fn() };
-			},
-			{ settings, registry: registryFor(model), hostDictation: true },
-		);
-		const editor = makeEditor();
-		const options = makeOptions();
+		const { stt, editor, options, samples } = capture(cloud, { hostDictation: true });
 		for (const language of ["zh", undefined]) {
-			await controller.start(editor, options, language);
-			onAudio?.(null, new Float32Array([0.25]));
-			await controller.stop();
+			await stt.start(editor, options, language);
+			samples(new Float32Array([0.25]));
+			await stt.stop();
 		}
 		expect(transcribe.mock.calls.map(([selected, request]) => [selected.id, request.language])).toEqual([
-			[model.id, "zh"],
-			[model.id, "vi"],
+			[cloud.id, "zh"],
+			[cloud.id, "vi"],
 		]);
 		expect(cfgSttLanguage.get(settings)).toBe("vi");
 	});

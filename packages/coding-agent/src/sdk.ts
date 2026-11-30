@@ -2967,10 +2967,11 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		// oxlint-disable-next-line prefer-const -- captured by getEvalPreludes before assignment
 		let mcpNamespaces: MCPEvalNamespaceCatalog | undefined;
 		let initialEvalBoundToolNames: readonly string[] = [];
+		const allowsCoreBrowser = process.env.WISA_BROWSEROS_ONLY !== "1";
 		const getEvalPreludes = (): readonly EvalPreludeDefinition[] => {
 			if (restrictToolNames || !toolRegistry.has("eval") || !activeToolNames.has("eval")) return [];
 			const builtins: EvalPreludeDefinition[] = [];
-			if (cfgBrowserEnabled.get(settings)) {
+			if (allowsCoreBrowser && cfgBrowserEnabled.get(settings)) {
 				browserPrelude ??= createBrowserPrelude(toolSession);
 				builtins.push(browserPrelude);
 			}
@@ -3065,7 +3066,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		);
 		const initialBrowserPreludeAvailable = shouldFilterBrowserMCPForPrelude({
 			restrictToolNames,
-			browserEnabled: cfgBrowserEnabled.get(settings),
+			browserEnabled: allowsCoreBrowser && cfgBrowserEnabled.get(settings),
 			evalRegistered: toolRegistry.has("eval"),
 			evalActive: activeToolNames.has("eval"),
 		});

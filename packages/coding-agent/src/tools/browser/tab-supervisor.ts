@@ -2468,10 +2468,8 @@ async function buildInitPayload(browser: PuppeteerBrowserHandle, opts: AcquireTa
 			uploadDir,
 			// Visible launches still need an OMP-owned page, stealth setup, and
 			// independent lifecycle; only their fixed device emulation is disabled.
-			// A panel page keeps the panel's size unless the caller asked for one,
-			// and is a real browser, so it skips headless stealth.
+			// A panel page keeps the panel's size unless the caller asked for one.
 			emulateViewport: browser.kind.kind === "headless" ? browser.kind.headless : opts.viewport !== undefined,
-			stealth: browser.kind.kind === "headless",
 			background: hostedPage && opts.background === true,
 			frontTab: frontTabSource(browser.kind),
 			browserPid: browser.pid,

@@ -44,11 +44,8 @@ prompt.filter("yield_schema", (schema: unknown): string => {
 const INLINE_ARG_SHELL_PATTERN = /\$(?:ARGUMENTS|@(?:\[\d+(?::\d*)?\])?|\d+)/;
 const SHELL_ARG_PLACEHOLDERS = new RegExp(INLINE_ARG_SHELL_PATTERN, "g");
 
-/**
- * Keep the check source-level and cheap: if the template text contains any explicit
- * inline-arg placeholder syntax, do not append the fallback text again.
- */
-function templateUsesInlineArgPlaceholders(templateSource: string): boolean {
+/** Detect explicit shell placeholders or references to the template's argument variables. */
+export function templateUsesInlineArgPlaceholders(templateSource: string): boolean {
 	if (INLINE_ARG_SHELL_PATTERN.test(templateSource)) return true;
 	const names = prompt.parameters(templateSource);
 	return names.has("args") || names.has("arguments") || names.has("ARGUMENTS");

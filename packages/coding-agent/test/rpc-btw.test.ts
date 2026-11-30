@@ -153,7 +153,9 @@ describe("RPC /btw", () => {
 		const started = await rpc.btw("steer the main agent");
 		const done = await settled(started.id);
 		expect(done).not.toHaveProperty("inject");
-		expect((await rejectionOf(rpc.btwInject(started.id))).message).toContain("no steering prompt");
+		expect(await rejectionOf(rpc.btwInject(started.id))).toMatchObject({
+			message: expect.stringContaining("no steering prompt"),
+		});
 	});
 
 	test("a failed turn is recorded with its error", async () => {

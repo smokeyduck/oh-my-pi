@@ -54,42 +54,25 @@ describe("AgentSession session stats", () => {
 	});
 
 	it("keeps used models across compaction and branches, excluding selections and zero-usage failures", () => {
-		const target = model();
+		const target = sonnet();
 		const manager = SessionManager.inMemory();
 		manager.appendModelChange("selected-but-unused");
-		session = createStatsSession(manager, target);
+		const { session } = createTestSession({ sessionManager: manager, model: target });
 		expect(session.getSessionStats().usedModels).toEqual([]);
 		const first = manager.appendMessage({ role: "user", content: "old", timestamp: 1 });
-		const usage = {
-			input: 11,
-			output: 2,
-			cacheRead: 0,
-			cacheWrite: 0,
-			totalTokens: 13,
-			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-		};
-		const reply: AssistantMessage = {
-			role: "assistant",
-			content: [{ type: "text", text: "ok" }],
-			api: target.api,
-			provider: target.provider,
-			model: "router",
-			upstreamModel: "concrete",
-			usage,
-			stopReason: "stop",
-			timestamp: 2,
-		};
-		manager.appendMessage(reply);
+		const routed = reply("ok", { model: "router", upstreamModel: "concrete", usage: usage(11, 2), timestamp: 2 });
+		manager.appendMessage(routed);
 		manager.appendMessage({
-			...reply,
-			usage: { ...usage, input: 0, output: 0, totalTokens: 0 },
+			...routed,
+			usage: usage(0),
 			model: "failed",
 			upstreamModel: undefined,
+			stopReason: "error",
 		});
 		const kept = manager.appendMessage({ role: "user", content: "kept", timestamp: 3 });
 		manager.appendCompaction("summary", undefined, kept, 100);
-		appendUsage(manager, target, 7);
-		appendUsage(manager, target, 7);
+		appendUsage(manager, 7);
+		appendUsage(manager, 7);
 		manager.branch(first);
 		expect(session.getSessionStats().usedModels).toEqual([
 			{ provider: target.provider, model: "concrete" },

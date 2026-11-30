@@ -574,8 +574,10 @@ func (v ParentIrc) MarshalJSON() ([]byte, error) {
 }
 
 type UserMessage struct {
-	Content          MessageContent             `json:"content"`
-	Timestamp        float64                    `json:"timestamp"`
+	Content   MessageContent `json:"content"`
+	Timestamp float64        `json:"timestamp"`
+	// Two-letter lowercase language code of this transcribed spoken message.
+	VoiceLanguage    *string                    `json:"voiceLanguage,omitempty"`
 	ParentIrc        *ParentIrc                 `json:"parentIrc,omitempty"`
 	Synthetic        *bool                      `json:"synthetic,omitempty"`
 	Steering         *bool                      `json:"steering,omitempty"`
@@ -598,6 +600,7 @@ func (v *UserMessage) decodeFrom(raw map[string]json.RawMessage) error {
 	d.constant("role", "user")
 	d.required("content", &out.Content)
 	d.required("timestamp", &out.Timestamp)
+	d.optional("voiceLanguage", &out.VoiceLanguage)
 	d.optional("parentIrc", &out.ParentIrc)
 	d.optional("synthetic", &out.Synthetic)
 	d.optional("steering", &out.Steering)
@@ -2948,6 +2951,7 @@ func (v *ModelCycleResult) decodeFrom(raw map[string]json.RawMessage) error {
 type DiscoveredModel struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
+	API       string `json:"api"`
 	Reasoning bool   `json:"reasoning"`
 	// Accepted input modalities, e.g. `text`, `image`.
 	Input []string `json:"input"`
@@ -2966,6 +2970,7 @@ func (v *DiscoveredModel) decodeFrom(raw map[string]json.RawMessage) error {
 	d := fieldDecoder{raw: raw, owner: "DiscoveredModel"}
 	d.required("id", &out.ID)
 	d.required("name", &out.Name)
+	d.required("api", &out.API)
 	d.required("reasoning", &out.Reasoning)
 	d.required("input", &out.Input)
 	d.nullable("contextWindow", &out.ContextWindow)
@@ -8227,6 +8232,47 @@ func (v *NegotiateProtocolResult) decodeFrom(raw map[string]json.RawMessage) err
 	return nil
 }
 
+type HostDictationStartResult struct {
+	State HostDictationStartResultState `json:"state"`
+}
+
+func (v *HostDictationStartResult) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "HostDictationStartResult", v.decodeFrom)
+}
+
+func (v *HostDictationStartResult) decodeFrom(raw map[string]json.RawMessage) error {
+	var out HostDictationStartResult
+	d := fieldDecoder{raw: raw, owner: "HostDictationStartResult"}
+	d.required("state", &out.State)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+type HostDictationStartResultState string
+
+const (
+	HostDictationStartResultStatePreparing    HostDictationStartResultState = "preparing"
+	HostDictationStartResultStateRecording    HostDictationStartResultState = "recording"
+	HostDictationStartResultStateTranscribing HostDictationStartResultState = "transcribing"
+	HostDictationStartResultStateIdle         HostDictationStartResultState = "idle"
+)
+
+func (v *HostDictationStartResultState) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "HostDictationStartResultState")
+	if err != nil {
+		return err
+	}
+	switch value := HostDictationStartResultState(s); value {
+	case HostDictationStartResultStatePreparing, HostDictationStartResultStateRecording, HostDictationStartResultStateTranscribing, HostDictationStartResultStateIdle:
+		*v = value
+		return nil
+	}
+	return unknownValue("HostDictationStartResultState", s)
+}
+
 type AbortAndDeliverQueueResult struct {
 	Aborted bool `json:"aborted"`
 }
@@ -8920,6 +8966,8 @@ type PromptCommand struct {
 	// Images attached to the message.
 	Images            []ImageContent     `json:"images,omitempty"`
 	StreamingBehavior *StreamingBehavior `json:"streamingBehavior,omitempty"`
+	// Two-letter lowercase language code for transcribed spoken input.
+	VoiceLanguage *string `json:"voiceLanguage,omitempty"`
 }
 
 // Prompt sends "prompt": Submit a prompt; acknowledged once admitted, completed by its `prompt_result`.
@@ -8935,6 +8983,8 @@ type SteerCommand struct {
 	Message string `json:"message"`
 	// Images attached to the message.
 	Images []ImageContent `json:"images,omitempty"`
+	// Two-letter lowercase language code for transcribed spoken input.
+	VoiceLanguage *string `json:"voiceLanguage,omitempty"`
 }
 
 // Steer sends "steer": Queue a steering message.
@@ -8947,11 +8997,26 @@ type FollowUpCommand struct {
 	Message string `json:"message"`
 	// Images attached to the message.
 	Images []ImageContent `json:"images,omitempty"`
+	// Two-letter lowercase language code for transcribed spoken input.
+	VoiceLanguage *string `json:"voiceLanguage,omitempty"`
 }
 
 // FollowUp sends "follow_up": Queue a follow-up message.
 func (c Commands) FollowUp(ctx context.Context, p FollowUpCommand) error {
 	return c.call(ctx, "follow_up", p, 0, nil)
+}
+
+// HostDictationStartCommand holds the parameters of "host_dictation_start".
+type HostDictationStartCommand struct {
+	// Two-letter lowercase language code for this capture only.
+	Language *string `json:"language,omitempty"`
+}
+
+// HostDictationStart sends "host_dictation_start": Start dictation from host microphone audio.
+func (c Commands) HostDictationStart(ctx context.Context, p HostDictationStartCommand) (HostDictationStartResult, error) {
+	var out HostDictationStartResult
+	err := c.call(ctx, "host_dictation_start", p, 0, &out)
+	return out, err
 }
 
 // RemoveQueuedMessageCommand holds the parameters of "remove_queued_message".
@@ -9354,6 +9419,8 @@ func (v *CycleModelCommandDirection) UnmarshalJSON(data []byte) error {
 type GetAvailableModelsCommand struct {
 	// Refresh the catalog before listing instead of serving the cache.
 	ForceRefresh *bool `json:"forceRefresh,omitempty"`
+	// List one provider's full catalog, including models that do not serve chat.
+	Provider *string `json:"provider,omitempty"`
 }
 
 // GetAvailableModels sends "get_available_models": List available models.

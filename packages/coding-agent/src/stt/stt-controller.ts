@@ -128,6 +128,7 @@ export class STTController {
 
 	// Buffered cloud capture.
 	#cloudModel: Model<Api> | null = null;
+	#cloudLanguage: string | undefined;
 	/** Captured cloud-dictation audio, converted to 16-bit PCM on arrival (half the Float32 footprint). */
 	#cloudAudio: Int16Array[] = [];
 
@@ -169,10 +170,10 @@ export class STTController {
 
 	/** Start dictating into `editor`, reporting to `options` until the capture ends. A no-op while a
 	 *  capture is starting, recording, or transcribing. */
-	async start(editor: SttTarget, options: SttCallbacks): Promise<void> {
+	async start(editor: SttTarget, options: SttCallbacks, language?: string): Promise<void> {
 		if (this.#state === "transcribing") options.showStatus("Transcription in progress...");
 		if (this.#disposed || this.#toggling || this.#state !== "idle") return;
-		await this.#transition(options, () => this.#start(editor, options));
+		await this.#transition(options, () => this.#start(editor, options, language));
 	}
 
 	/** Stop the running capture and transcribe it. A capture still starting is cancelled: a pending
@@ -224,7 +225,25 @@ export class STTController {
 		return resolveSttModelSpec(model?.id).key;
 	}
 
-	async #ensureDeps(options: SttCallbacks, modelKey: SttModelKey, signal: AbortSignal): Promise<SttModelKey | null> {
+	async #ensureDeps(
+		options: SttCallbacks,
+		modelKey: SttModelKey,
+		signal: AbortSignal,
+		language?: string,
+	): Promise<SttModelKey | null> {
+		const spec = resolveSttModelSpec(modelKey);
+		if (this.#hostDictation && language !== undefined) {
+			if (spec.englishOnly && language !== "en") {
+				options.showWarning(`${spec.label} only supports English. Select a multilingual dictation model for ${language}.`);
+				return null;
+			}
+			if (!spec.englishOnly && spec.engine === "sherpa") {
+				options.showWarning(
+					`${spec.label} only auto-detects its supported languages. Select a dictation model that supports a language override.`,
+				);
+				return null;
+			}
+		}
 		// Keyed on the resolved role model rather than a one-shot flag: changing
 		// modelRoles.dictation mid-session re-runs preflight for the new model.
 		if (this.#resolvedModelKey === modelKey) return modelKey;
@@ -232,7 +251,6 @@ export class STTController {
 			// Native streaming needs a ready recognizer before the microphone opens;
 			// otherwise the first words queue behind a cold model load. Buffered
 			// models can still warm in the background while recording.
-			const spec = resolveSttModelSpec(modelKey);
 			const online = spec.engine === "sherpa" && spec.mode === "online";
 			if (!online && (await isSttModelCached(modelKey))) {
 				this.#warmModel(modelKey);
@@ -267,17 +285,17 @@ export class STTController {
 		});
 	}
 
-	async #start(editor: SttTarget, options: SttCallbacks): Promise<void> {
+	async #start(editor: SttTarget, options: SttCallbacks, language?: string): Promise<void> {
 		const abort = new AbortController();
 		this.#startAbort = abort;
 		try {
-			await this.#startWith(editor, options, abort.signal);
+			await this.#startWith(editor, options, abort.signal, language);
 		} finally {
 			if (this.#startAbort === abort) this.#startAbort = null;
 		}
 	}
 
-	async #startWith(editor: SttTarget, options: SttCallbacks, signal: AbortSignal): Promise<void> {
+	async #startWith(editor: SttTarget, options: SttCallbacks, signal: AbortSignal, language?: string): Promise<void> {
 		const first = this.#resolveCandidate();
 		if (!this.#hostDictation && cfgOffline.get(this.#settings) && !first) {
 			options.showWarning("No dictation model matches the active session provider in offline mode.");
@@ -297,7 +315,7 @@ export class STTController {
 		}
 		let model = first?.model;
 		if (model && isTranscriptionApi(model.api)) {
-			this.#startBuffered(editor, options, model);
+			this.#startBuffered(editor, options, model, language);
 			return;
 		}
 		if (model && model.api !== "local-inference") {
@@ -305,7 +323,7 @@ export class STTController {
 			return;
 		}
 
-		let modelKey = await this.#ensureDeps(options, this.#resolveModelKey(model), signal);
+		let modelKey = await this.#ensureDeps(options, this.#resolveModelKey(model), signal, language);
 		if (!modelKey || signal.aborted) return;
 		model = this.#resolveCandidate()?.model;
 		if (!this.#hostDictation && cfgOffline.get(this.#settings) && !model) {
@@ -317,7 +335,7 @@ export class STTController {
 				options.showWarning("The dictation model changed to a cloud model. Start a new capture to use it.");
 				return;
 			}
-			this.#startBuffered(editor, options, model);
+			this.#startBuffered(editor, options, model, language);
 			return;
 		}
 		if (model && model.api !== "local-inference") {
@@ -326,14 +344,14 @@ export class STTController {
 		}
 		const startModelKey = this.#resolveModelKey(model);
 		if (startModelKey !== modelKey) {
-			modelKey = await this.#ensureDeps(options, startModelKey, signal);
+			modelKey = await this.#ensureDeps(options, startModelKey, signal, language);
 			if (!modelKey || signal.aborted) return;
 		}
 		if (!this.#hostDictation && cfgOffline.get(this.#settings) && model?.provider !== this.#getSessionProvider?.()) {
 			options.showWarning("Dictation is unavailable: the active session provider changed in offline mode.");
 			return;
 		}
-		await this.#startStreaming(editor, options, modelKey);
+		await this.#startStreaming(editor, options, modelKey, language);
 	}
 
 	async #stop(options: SttCallbacks): Promise<void> {
@@ -343,13 +361,14 @@ export class STTController {
 
 	// ── Buffered cloud transcription ────────────────────────────────
 
-	#startBuffered(editor: SttTarget, options: SttCallbacks, model: Model<Api>): void {
+	#startBuffered(editor: SttTarget, options: SttCallbacks, model: Model<Api>, language?: string): void {
 		this.#streamEditor = editor;
 		this.#streamCallbacks = options;
 		this.#streamCommitted = false;
 		this.#streamUtterance = "";
 		this.#streamAbort = new AbortController();
 		this.#cloudModel = model;
+		this.#cloudLanguage = language;
 		this.#cloudAudio = [];
 
 		try {
@@ -421,7 +440,7 @@ export class STTController {
 			} else if (cfgOffline.get(this.#settings) && model.provider !== this.#getSessionProvider?.()) {
 				throw new Error("Dictation is unavailable: the active session provider changed in offline mode.");
 			}
-			const language = this.#hostDictation ? hostDictationLanguage(this.#settings) : cfgSttLanguage.get(this.#settings);
+			const language = this.#cloudLanguage ?? this.#configuredLanguage();
 			const result = await transcribeAudio(
 				model,
 				{
@@ -457,6 +476,7 @@ export class STTController {
 
 	#cleanupCloud(): void {
 		this.#cloudModel = null;
+		this.#cloudLanguage = undefined;
 		this.#cloudAudio = [];
 		this.#streamRecorder = null;
 		this.#streamEditor = null;
@@ -476,8 +496,17 @@ export class STTController {
 		return this.#streamCommitted ? ` ${normalized}` : normalized;
 	}
 
-	async #startStreaming(editor: SttTarget, options: SttCallbacks, modelKey: SttModelKey): Promise<void> {
-		const language = this.#hostDictation ? hostDictationLanguage(this.#settings) : cfgSttLanguage.get(this.#settings);
+	#configuredLanguage(): string {
+		return this.#hostDictation ? hostDictationLanguage(this.#settings) : cfgSttLanguage.get(this.#settings);
+	}
+
+	async #startStreaming(
+		editor: SttTarget,
+		options: SttCallbacks,
+		modelKey: SttModelKey,
+		languageOverride?: string,
+	): Promise<void> {
+		const language = languageOverride ?? this.#configuredLanguage();
 		this.#streamEditor = editor;
 		this.#streamCallbacks = options;
 		this.#streamCommitted = false;
@@ -639,6 +668,7 @@ export class STTController {
 		}
 		this.#cleanupStream();
 		this.#cloudModel = null;
+		this.#cloudLanguage = undefined;
 		this.#cloudAudio = [];
 		this.#state = "idle";
 		this.#resolvedModelKey = null;

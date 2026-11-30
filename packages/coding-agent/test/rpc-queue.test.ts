@@ -3,7 +3,7 @@ import * as path from "node:path";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import type { SessionQueuedMessage } from "@oh-my-pi/pi-coding-agent/session/agent-session-types";
 import { Agent } from "@oh-my-pi/pi-agent-core";
-import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
+import { createMockModel, type MockCall } from "@oh-my-pi/pi-ai/providers/mock";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
@@ -33,6 +33,7 @@ import { TempDir } from "@oh-my-pi/pi-utils";
 let tempDir: TempDir;
 let authStorage: AuthStorage | undefined;
 let session: AgentSession;
+let modelCalls: readonly MockCall[];
 
 beforeEach(async () => {
 	tempDir = TempDir.createSync("@pi-rpc-queue-");
@@ -45,6 +46,7 @@ beforeEach(async () => {
 	const settings = Settings.isolated({ "compaction.enabled": false });
 
 	const mock = createMockModel({ handler: () => ({ content: ["done"] }) });
+	modelCalls = mock.calls;
 	const agent = new Agent({
 		getApiKey: () => "test-key",
 		initialState: { model, systemPrompt: ["Test"], tools: [], messages: [] },
@@ -165,7 +167,50 @@ describe("applyRpcGetQueue", () => {
 	});
 });
 
+it("the primary model receives a language marker only for the spoken prompt", async () => {
+	await session.prompt("spoken question", { voiceLanguage: "zh" });
+	await session.prompt("typed question");
+	await session.prompt("synthetic turn", { synthetic: true, voiceLanguage: "vi" });
+	const first = modelCalls[0]?.context.messages.findLast(message => message.role === "user");
+	expect(first?.content).toEqual([
+		{ type: "text", text: expect.stringContaining("Voice Mode / spoken input: confirmed language zh") },
+		{ type: "text", text: "spoken question" },
+	]);
+	const last = modelCalls.at(-1)?.context.messages;
+	expect(last?.findLast(message => message.role === "user")?.content).toEqual([
+		{ type: "text", text: "typed question" },
+	]);
+	expect(JSON.stringify(last)).toContain("synthetic turn");
+	expect(JSON.stringify(last)).not.toContain("confirmed language vi");
+});
+
 describe("applyRpcQueueEdit", () => {
+	it("preserves spoken input metadata during an in-place queue edit and model conversion", async () => {
+		await session.withQueueDrainPaused(async () => {
+			await session.steer("spoken before edit", undefined, { voiceLanguage: "vi" });
+			await session.followUp("ordinary follow-up");
+			const id = applyRpcGetQueue(session).steering[0]!.id;
+			expect(applyRpcQueueEdit(session, id, "spoken after edit")).toEqual({ updated: true });
+			const [spoken] = session.agent.peekSteeringQueue();
+			const [typed] = session.agent.peekFollowUpQueue();
+			expect(spoken).toMatchObject({
+				voiceLanguage: "vi",
+				content: [{ type: "text", text: "spoken after edit" }],
+			});
+			expect(typed).not.toHaveProperty("voiceLanguage");
+			const modelMessages = convertToLlm([spoken!, typed!]);
+			expect(modelMessages[0]).toMatchObject({
+				content: [
+					{ type: "text", text: expect.stringContaining("Voice Mode / spoken input: confirmed language vi") },
+					{ type: "text", text: "spoken after edit" },
+				],
+			});
+			expect(modelMessages[1]).toEqual(typed!);
+			expect(spoken).toMatchObject({ content: [{ type: "text", text: "spoken after edit" }] });
+			applyRpcQueueClear(session);
+		});
+	});
+
 	it("updates plain user text while preserving id, images, timestamp, and lane", () => {
 		const image = { type: "image" as const, data: "aGVsbG8=", mimeType: "image/png" };
 		session.agent.followUp({

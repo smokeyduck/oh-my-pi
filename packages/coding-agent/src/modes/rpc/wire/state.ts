@@ -268,6 +268,7 @@ export const stateDefs = {
 		{
 			id: "string",
 			name: "string",
+			api: "string",
 			reasoning: "boolean",
 			input: doc("string[]", "Accepted input modalities, e.g. `text`, `image`."),
 			contextWindow: doc("number.integer | null", "Null when the server does not report a limit."),

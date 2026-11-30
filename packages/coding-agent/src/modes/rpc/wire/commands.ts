@@ -30,6 +30,7 @@ export interface RpcCommandSpec {
 }
 
 const IMAGES = doc("ImageContent[]", "Images attached to the message.");
+const VOICE_LANGUAGE = doc("string", "Two-letter lowercase language code for transcribed spoken input.");
 
 export const rpcCommands: readonly RpcCommandSpec[] = [
 	{
@@ -41,12 +42,31 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 	{
 		name: "prompt",
 		doc: "Submit a prompt; acknowledged once admitted, completed by its `prompt_result`.",
-		params: { message: "string", "images?": IMAGES, "streamingBehavior?": "StreamingBehavior" },
+		params: {
+			message: "string",
+			"images?": IMAGES,
+			"streamingBehavior?": "StreamingBehavior",
+			"voiceLanguage?": VOICE_LANGUAGE,
+		},
 		result: "PromptAck",
 		completion: "prompt_result",
 	},
-	{ name: "steer", doc: "Queue a steering message.", params: { message: "string", "images?": IMAGES } },
-	{ name: "follow_up", doc: "Queue a follow-up message.", params: { message: "string", "images?": IMAGES } },
+	{
+		name: "steer",
+		doc: "Queue a steering message.",
+		params: { message: "string", "images?": IMAGES, "voiceLanguage?": VOICE_LANGUAGE },
+	},
+	{
+		name: "follow_up",
+		doc: "Queue a follow-up message.",
+		params: { message: "string", "images?": IMAGES, "voiceLanguage?": VOICE_LANGUAGE },
+	},
+	{
+		name: "host_dictation_start",
+		doc: "Start dictation from host microphone audio.",
+		params: { "language?": doc("string", "Two-letter lowercase language code for this capture only.") },
+		result: { state: "'preparing' | 'recording' | 'transcribing' | 'idle'" },
+	},
 	{
 		name: "remove_queued_message",
 		doc: "Remove one pending queued message by its queue-chip text.",
@@ -266,7 +286,10 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 	{
 		name: "get_available_models",
 		doc: "List available models.",
-		params: { "forceRefresh?": doc("boolean", "Refresh the catalog before listing instead of serving the cache.") },
+		params: {
+			"forceRefresh?": doc("boolean", "Refresh the catalog before listing instead of serving the cache."),
+			"provider?": doc("string", "List one provider's full catalog, including models that do not serve chat."),
+		},
 		result: { models: "ModelInfo[]" },
 		unwrap: "models",
 	},

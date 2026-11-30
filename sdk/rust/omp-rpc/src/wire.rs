@@ -839,6 +839,8 @@ impl<'de> Deserialize<'de> for ParentIrc {
 pub struct UserMessage {
 	pub content: Option<MessageContent>,
 	pub timestamp: Option<f64>,
+	/// Two-letter lowercase language code of this transcribed spoken message.
+	pub voice_language: Option<String>,
 	pub parent_irc: Option<ParentIrc>,
 	pub synthetic: Option<bool>,
 	pub steering: Option<bool>,
@@ -858,6 +860,9 @@ impl Serialize for UserMessage {
 		}
 		if let Some(value) = &self.timestamp {
 			map.serialize_entry("timestamp", value)?;
+		}
+		if let Some(value) = &self.voice_language {
+			map.serialize_entry("voiceLanguage", value)?;
 		}
 		if let Some(value) = &self.parent_irc {
 			map.serialize_entry("parentIrc", value)?;
@@ -884,6 +889,7 @@ impl Serialize for UserMessage {
 			match key.as_str() {
 				"content" if self.content.is_some() => continue,
 				"timestamp" if self.timestamp.is_some() => continue,
+				"voiceLanguage" if self.voice_language.is_some() => continue,
 				"parentIrc" if self.parent_irc.is_some() => continue,
 				"synthetic" if self.synthetic.is_some() => continue,
 				"steering" if self.steering.is_some() => continue,
@@ -905,6 +911,7 @@ impl<'de> Deserialize<'de> for UserMessage {
 		Ok(Self {
 			content: take(&mut extra, "content"),
 			timestamp: take(&mut extra, "timestamp"),
+			voice_language: take(&mut extra, "voiceLanguage"),
 			parent_irc: take(&mut extra, "parentIrc"),
 			synthetic: take(&mut extra, "synthetic"),
 			steering: take(&mut extra, "steering"),
@@ -3352,6 +3359,7 @@ pub struct ModelCycleResult {
 pub struct DiscoveredModel {
 	pub id: String,
 	pub name: String,
+	pub api: String,
 	pub reasoning: bool,
 	/// Accepted input modalities, e.g. `text`, `image`.
 	pub input: Vec<String>,
@@ -5696,6 +5704,9 @@ pub struct PromptParams {
 	pub images: Option<Vec<ImageContent>>,
 	#[serde(rename = "streamingBehavior", default, skip_serializing_if = "Option::is_none")]
 	pub streaming_behavior: Option<StreamingBehavior>,
+	/// Two-letter lowercase language code for transcribed spoken input.
+	#[serde(rename = "voiceLanguage", default, skip_serializing_if = "Option::is_none")]
+	pub voice_language: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -5704,6 +5715,9 @@ pub struct SteerParams {
 	/// Images attached to the message.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub images: Option<Vec<ImageContent>>,
+	/// Two-letter lowercase language code for transcribed spoken input.
+	#[serde(rename = "voiceLanguage", default, skip_serializing_if = "Option::is_none")]
+	pub voice_language: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -5712,6 +5726,21 @@ pub struct FollowUpParams {
 	/// Images attached to the message.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub images: Option<Vec<ImageContent>>,
+	/// Two-letter lowercase language code for transcribed spoken input.
+	#[serde(rename = "voiceLanguage", default, skip_serializing_if = "Option::is_none")]
+	pub voice_language: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostDictationStartParams {
+	/// Two-letter lowercase language code for this capture only.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub language: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostDictationStartResult {
+	pub state: HostDictationStartResultState,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -5979,6 +6008,9 @@ pub struct GetAvailableModelsParams {
 	/// Refresh the catalog before listing instead of serving the cache.
 	#[serde(rename = "forceRefresh", default, skip_serializing_if = "Option::is_none")]
 	pub force_refresh: Option<bool>,
+	/// List one provider's full catalog, including models that do not serve chat.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub provider: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -6780,6 +6812,30 @@ impl HostUriResultContentType {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HostDictationStartResultState {
+	#[serde(rename = "preparing")]
+	Preparing,
+	#[serde(rename = "recording")]
+	Recording,
+	#[serde(rename = "transcribing")]
+	Transcribing,
+	#[serde(rename = "idle")]
+	Idle,
+}
+
+impl HostDictationStartResultState {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Preparing => "preparing",
+			Self::Recording => "recording",
+			Self::Transcribing => "transcribing",
+			Self::Idle => "idle",
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CycleModelParamsDirection {
 	#[serde(rename = "forward")]
 	Forward,
@@ -6985,6 +7041,9 @@ pub struct PromptCommand {
 	pub images: Option<Vec<ImageContent>>,
 	#[serde(rename = "streamingBehavior", default, skip_serializing_if = "Option::is_none")]
 	pub streaming_behavior: Option<StreamingBehavior>,
+	/// Two-letter lowercase language code for transcribed spoken input.
+	#[serde(rename = "voiceLanguage", default, skip_serializing_if = "Option::is_none")]
+	pub voice_language: Option<String>,
 }
 
 impl Command for PromptCommand {
@@ -7004,6 +7063,9 @@ pub struct SteerCommand {
 	/// Images attached to the message.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub images: Option<Vec<ImageContent>>,
+	/// Two-letter lowercase language code for transcribed spoken input.
+	#[serde(rename = "voiceLanguage", default, skip_serializing_if = "Option::is_none")]
+	pub voice_language: Option<String>,
 }
 
 impl Command for SteerCommand {
@@ -7024,6 +7086,9 @@ pub struct FollowUpCommand {
 	/// Images attached to the message.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub images: Option<Vec<ImageContent>>,
+	/// Two-letter lowercase language code for transcribed spoken input.
+	#[serde(rename = "voiceLanguage", default, skip_serializing_if = "Option::is_none")]
+	pub voice_language: Option<String>,
 }
 
 impl Command for FollowUpCommand {
@@ -7034,6 +7099,24 @@ impl Command for FollowUpCommand {
 	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
 		let _ = data;
 		Ok(())
+	}
+}
+
+/// Start dictation from host microphone audio.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct HostDictationStartCommand {
+	/// Two-letter lowercase language code for this capture only.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub language: Option<String>,
+}
+
+impl Command for HostDictationStartCommand {
+	const NAME: &'static str = "host_dictation_start";
+	const TIMEOUT_MS: Option<u64> = None;
+	type Output = HostDictationStartResult;
+
+	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+		serde_json::from_value::<HostDictationStartResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
 	}
 }
 
@@ -7642,6 +7725,9 @@ pub struct GetAvailableModelsCommand {
 	/// Refresh the catalog before listing instead of serving the cache.
 	#[serde(rename = "forceRefresh", default, skip_serializing_if = "Option::is_none")]
 	pub force_refresh: Option<bool>,
+	/// List one provider's full catalog, including models that do not serve chat.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub provider: Option<String>,
 }
 
 impl Command for GetAvailableModelsCommand {

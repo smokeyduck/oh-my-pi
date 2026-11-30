@@ -1,11 +1,14 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import {
 	RpcTerminalHost,
 	resolveTerminalShell,
 	trimScrollback,
 } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-terminal";
 import type { RpcTerminalFrame, RpcTerminalOutputFrame } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-types";
+import { procmgr } from "@oh-my-pi/pi-utils";
 
 const ptyUnavailable = process.platform === "win32" || !fs.existsSync("/bin/sh");
 
@@ -20,11 +23,10 @@ function createHost(): { host: RpcTerminalHost; frames: RpcTerminalFrame[] } {
 	const frames: RpcTerminalFrame[] = [];
 	host = new RpcTerminalHost({
 		output: frame => frames.push(frame),
-		environment: async () => ({
-			shell: "/bin/sh",
-			args: [],
+		environment: async shellPath => ({
+			...(shellPath ? resolveTerminalShell(undefined, shellPath) : { shell: "/bin/sh", args: [] }),
 			cwd: process.cwd(),
-			env: { PS1: "$ ", TERM: "xterm-256color" },
+			env: { ...(shellPath ? procmgr.buildSpawnEnv(shellPath) : {}), PS1: "$ ", TERM: "xterm-256color" },
 		}),
 		flushMs: 1,
 	});
@@ -46,6 +48,36 @@ function outputOf(frames: RpcTerminalFrame[], terminalId: string): RpcTerminalOu
 }
 
 describe.skipIf(ptyUnavailable)("RpcTerminalHost", () => {
+	it("opens only a currently detected shell by path and passes login argv and scoped env", async () => {
+		const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "omp terminal shell "));
+		const bash = path.join(dir, "bash");
+		const oldPath = process.env.PATH;
+		try {
+			await Bun.write(bash, '#!/bin/sh\nprintf "login=%s\\nshell=%s\\n" "$1" "$SHELL"\n');
+			await fs.promises.chmod(bash, 0o755);
+			process.env.PATH = oldPath ? `${dir}${path.delimiter}${oldPath}` : dir;
+			const { host, frames } = createHost();
+			expect(await host.listShells()).toContainEqual({ id: "bash", path: bash });
+			const terminal = await host.open({ shellPath: bash });
+			expect(terminal).toMatchObject({ kind: "shell", title: "bash" });
+			await waitFor(() => frames.some(frame => frame.type === "terminal_exit"), "selected shell exit");
+			const output = host.snapshot(terminal.terminalId).data;
+			expect(output).toContain("login=-l");
+			expect(output).toContain(`shell=${bash}`);
+			const unlisted = path.join(dir, "unlisted");
+			await fs.promises.rename(bash, unlisted);
+			expect(await host.listShells()).not.toContainEqual({ id: "bash", path: bash });
+			await expect(host.open({ shellPath: bash })).rejects.toThrow("not installed or no longer detected");
+			await expect(host.open({ shellPath: unlisted })).rejects.toThrow("not installed or no longer detected");
+			await expect(host.open({ shellPath: "bash" })).rejects.toThrow("must be an absolute shell path");
+			expect(host.list().map(info => info.terminalId)).toEqual([terminal.terminalId]);
+		} finally {
+			if (oldPath === undefined) delete process.env.PATH;
+			else process.env.PATH = oldPath;
+			await fs.promises.rm(dir, { recursive: true, force: true });
+		}
+	});
+
 	it("runs a login shell: typed input reaches it, output streams with cumulative seq, exit is reported", async () => {
 		const { host, frames } = createHost();
 		const terminal = await host.open({ cols: 80, rows: 24 });
@@ -158,6 +190,55 @@ describe.skipIf(ptyUnavailable)("RpcTerminalHost", () => {
 	});
 });
 
+it.skipIf(process.platform !== "win32")("discovers Windows profiles without advertising WSL bash aliases", async () => {
+	const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), "omp terminal profiles "));
+	try {
+		const systemRoot = path.join(root, "Windows");
+		const system32 = path.join(systemRoot, "System32");
+		const apps = path.join(root, "Microsoft", "WindowsApps");
+		const gitRoot = path.join(root, "nonstandard Git install");
+		const gitBin = path.join(gitRoot, "bin");
+		const gitUsrBin = path.join(gitRoot, "usr", "bin");
+		const programFiles = path.join(root, "Program Files");
+		const gitBash = path.join(gitBin, "bash.exe");
+		const cmd = path.join(system32, "cmd.exe");
+		const pwsh = path.join(programFiles, "PowerShell", "7", "pwsh.exe");
+		const powershell = path.join(system32, "WindowsPowerShell", "v1.0", "powershell.exe");
+		for (const file of [
+			gitBash,
+			path.join(gitRoot, "cmd", "git.exe"),
+			path.join(gitUsrBin, "bash.exe"),
+			path.join(gitUsrBin, "sh.exe"),
+			path.join(system32, "bash.exe"),
+			path.join(apps, "bash.exe"),
+			cmd,
+			pwsh,
+			powershell,
+		]) {
+			await fs.promises.mkdir(path.dirname(file), { recursive: true });
+			await Bun.write(file, "");
+		}
+		const profiles = await procmgr.discoverTerminalShells({
+			SystemRoot: systemRoot,
+			ProgramFiles: programFiles,
+			GIT_INSTALL_ROOT: gitRoot,
+			ComSpec: cmd,
+			PATH: [system32, apps, gitUsrBin, gitBin].join(path.delimiter),
+		});
+		expect(profiles).toHaveLength(4);
+		expect(profiles).toEqual(
+			expect.arrayContaining([
+				{ id: "git-bash", path: gitBash },
+				{ id: "cmd", path: cmd },
+				{ id: "pwsh", path: pwsh },
+				{ id: "powershell", path: powershell },
+			]),
+		);
+	} finally {
+		await fs.promises.rm(root, { recursive: true, force: true });
+	}
+});
+
 describe("terminal helpers", () => {
 	it("starts POSIX shells as login shells and Windows shells with their own flags", () => {
 		expect(resolveTerminalShell("/bin/sh", "/bin/bash")).toEqual({ shell: "/bin/sh", args: ["-l"] });
@@ -165,6 +246,9 @@ describe("terminal helpers", () => {
 		expect(resolveTerminalShell("/nonexistent/zsh", "/bin/sh")).toEqual({ shell: "/bin/sh", args: ["-l"] });
 		expect(resolveTerminalShell(undefined, "C:\\Program Files\\PowerShell\\7\\pwsh.exe")).toEqual({
 			shell: "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+			args: ["-NoLogo"],
+		});
+		expect(resolveTerminalShell(undefined, "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe")).toMatchObject({
 			args: ["-NoLogo"],
 		});
 		expect(resolveTerminalShell(undefined, "C:\\Windows\\System32\\cmd.exe")).toMatchObject({ args: [] });

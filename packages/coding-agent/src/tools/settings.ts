@@ -745,6 +745,18 @@ export const cfgGenerateImageEnabled = register({
 	},
 });
 
+export const cfgGenerateVideoEnabled = register({
+	id: "generate_video.enabled",
+	type: "boolean",
+	default: false,
+	ui: {
+		tab: "tools",
+		group: "Available Tools",
+		label: "Generate Video",
+		description: "Enable the generate_video tool to create MP4 files using a configured video model.",
+	},
+});
+
 export const cfgComputerEnabled = register({
 	id: "computer.enabled",
 	type: "boolean",
@@ -1374,6 +1386,7 @@ export const cfgBuiltinToolGates = combine({
 export const cfgSessionToolGates = combine({
 	builtins: cfgBuiltinToolGates,
 	generateImage: cfgGenerateImageEnabled,
+	generateVideo: cfgGenerateVideoEnabled,
 	speechgen: cfgSpeechgenEnabled,
 	toolCommands: cfgToolsCommands,
 });

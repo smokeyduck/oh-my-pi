@@ -12,7 +12,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { type PtyRunResult, PtySession } from "@oh-my-pi/pi-natives";
-import { logger } from "@oh-my-pi/pi-utils";
+import { isFullyQualifiedPath, logger, procmgr } from "@oh-my-pi/pi-utils";
 import type { InteractiveTerminalHost, InteractiveTerminalRequest } from "../../extensibility/extensions/types";
 import { loadXtermTerminal } from "../../tools/terminal-output";
 import type { RpcTerminalFrame, RpcTerminalInfo, RpcTerminalSnapshot } from "./rpc-types";
@@ -49,8 +49,8 @@ export interface TerminalEnvironment extends TerminalShell {
 
 export interface RpcTerminalHostOptions {
 	output: (frame: RpcTerminalFrame) => void;
-	/** Shell, working directory, and environment for a new login terminal. */
-	environment: () => Promise<TerminalEnvironment>;
+	/** Shell, working directory, and environment for a new login terminal; an override is already validated. */
+	environment: (shellPath?: string) => Promise<TerminalEnvironment>;
 	flushMs?: number;
 	scrollbackChars?: number;
 }
@@ -189,7 +189,7 @@ export function trimScrollback(text: string, max: number): string {
 
 export class RpcTerminalHost {
 	readonly #output: (frame: RpcTerminalFrame) => void;
-	readonly #environment: () => Promise<TerminalEnvironment>;
+	readonly #environment: RpcTerminalHostOptions["environment"];
 	readonly #flushMs: number;
 	readonly #scrollbackChars: number;
 	readonly #terminals = new Map<string, TerminalEntry>();
@@ -205,10 +205,22 @@ export class RpcTerminalHost {
 		this.#scrollbackChars = options.scrollbackChars ?? TERMINAL_SCROLLBACK_CHARS;
 	}
 
+	listShells(): Promise<procmgr.TerminalShellProfile[]> {
+		return procmgr.discoverTerminalShells();
+	}
+
 	/** Open a login shell terminal; resolves once its process is spawned. */
-	async open(options: { cols?: number; rows?: number; cwd?: string } = {}): Promise<RpcTerminalInfo> {
+	async open(options: { cols?: number; rows?: number; cwd?: string; shellPath?: string } = {}): Promise<RpcTerminalInfo> {
 		if (this.#disposed) throw new Error("Terminal host is shut down");
-		const environment = await this.#environment();
+		let shellPath: string | undefined;
+		if (options.shellPath !== undefined) {
+			if (typeof options.shellPath !== "string" || !isFullyQualifiedPath(options.shellPath)) {
+				throw new Error("terminal_open.shellPath must be an absolute shell path");
+			}
+			shellPath = (await this.listShells()).find(profile => profile.path === options.shellPath)?.path;
+			if (!shellPath) throw new Error(`Terminal shell is not installed or no longer detected: ${options.shellPath}`);
+		}
+		const environment = await this.#environment(shellPath);
 		const cwd = options.cwd ?? environment.cwd;
 		const { cols, rows } = clampSize(options.cols, options.rows);
 		const entry = this.#create({ kind: "shell", title: path.basename(environment.shell), cwd, cols, rows });

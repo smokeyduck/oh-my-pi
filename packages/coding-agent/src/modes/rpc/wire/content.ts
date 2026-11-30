@@ -93,6 +93,7 @@ export const messageDefs = {
 	UserMessage: {
 		role: "'user'",
 		content: "MessageContent",
+		"voiceLanguage?": doc("string", "Two-letter lowercase language code of this transcribed spoken message."),
 		"parentIrc?": "ParentIrc",
 		"synthetic?": "boolean",
 		"steering?": "boolean",

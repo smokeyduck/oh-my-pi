@@ -287,7 +287,11 @@ import {
 	type SystemPromptRebuilder,
 	standbyTools,
 } from "./session/session-tools";
-import { desktopThinkingEnabled, desktopThinkingSetting, resolveDesktopThinkingLevel } from "./session/desktop-thinking";
+import {
+	desktopThinkingEnabled,
+	desktopThinkingSetting,
+	resolveDesktopThinkingLevel,
+} from "./session/desktop-thinking";
 import { anthropicSlowModeHasNoSiblingHeadroom } from "./session/anthropic-slow-mode";
 import {
 	CacheWarmer,
@@ -389,6 +393,7 @@ import { isFilesystemSourcePath } from "./tools/path-utils";
 import { isAutoQaEnabled } from "./tools/report-tool-issue";
 import { queueResolveHandler } from "./tools/resolve";
 import { ttsTool } from "./tools/tts";
+import { videoGenTool } from "./tools/video-gen";
 import { resolveActiveRepoContext } from "./utils/active-repo-context";
 import { EventBus } from "./utils/event-bus";
 import { normalizeProviderContextImagesForModel } from "./utils/image-loading";
@@ -409,6 +414,7 @@ import {
 	cfgComputerEnabled,
 	cfgRatchetEnabled,
 	cfgGenerateImageEnabled,
+	cfgGenerateVideoEnabled,
 	cfgSecurityEnabled,
 	cfgSpeechgenEnabled,
 	cfgToolsAbortOnFabricatedResult,
@@ -4116,7 +4122,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		for (const tool of toolRegistry.values()) {
 			toolRegistry.set(tool.name, new ExtensionToolWrapper(tool, extensionRunner));
 		}
-		// Image and speech generation are optional custom tools gated by live settings.
+		// Media generation tools are optional custom tools gated by live settings.
 		// They install here, not through the custom-tools extension, so the settings
 		// reconcile can add and remove exactly the entries it owns and never a
 		// same-named extension tool, which keeps precedence over them.
@@ -4132,6 +4138,12 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			const imageGenRequested = !options.toolNames || options.toolNames.includes("generate_image");
 			if (cfgGenerateImageEnabled.get(settings) && imageGenRequested) {
 				wanted.push(imageGenTool as unknown as CustomTool);
+			}
+			if (
+				cfgGenerateVideoEnabled.get(settings) &&
+				(!options.toolNames || options.toolNames.includes("generate_video"))
+			) {
+				wanted.push(videoGenTool as unknown as CustomTool);
 			}
 			if (cfgSpeechgenEnabled.get(settings)) wanted.push(ttsTool as unknown as CustomTool);
 			const wantedNames = new Set(wanted.map(tool => tool.name));

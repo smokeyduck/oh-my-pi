@@ -106,6 +106,8 @@ export interface UserMessage {
 	role: "user";
 	content: MessageContent;
 	timestamp: number;
+	/** Two-letter lowercase language code of this transcribed spoken message. */
+	voiceLanguage?: string;
 	parentIrc?: ParentIrc;
 	synthetic?: boolean;
 	steering?: boolean;
@@ -652,6 +654,7 @@ export interface ModelCycleResult {
 export interface DiscoveredModel {
 	id: string;
 	name: string;
+	api: string;
 	reasoning: boolean;
 	/** Accepted input modalities, e.g. `text`, `image`. */
 	input: string[];
@@ -1830,18 +1833,33 @@ export interface PromptParams {
 	/** Images attached to the message. */
 	images?: ImageContent[];
 	streamingBehavior?: StreamingBehavior;
+	/** Two-letter lowercase language code for transcribed spoken input. */
+	voiceLanguage?: string;
 }
 
 export interface SteerParams {
 	message: string;
 	/** Images attached to the message. */
 	images?: ImageContent[];
+	/** Two-letter lowercase language code for transcribed spoken input. */
+	voiceLanguage?: string;
 }
 
 export interface FollowUpParams {
 	message: string;
 	/** Images attached to the message. */
 	images?: ImageContent[];
+	/** Two-letter lowercase language code for transcribed spoken input. */
+	voiceLanguage?: string;
+}
+
+export interface HostDictationStartParams {
+	/** Two-letter lowercase language code for this capture only. */
+	language?: string;
+}
+
+export interface HostDictationStartResult {
+	state: "preparing" | "recording" | "transcribing" | "idle";
 }
 
 export interface RemoveQueuedMessageParams {
@@ -2033,6 +2051,8 @@ export interface CycleModelParams {
 export interface GetAvailableModelsParams {
 	/** Refresh the catalog before listing instead of serving the cache. */
 	forceRefresh?: boolean;
+	/** List one provider's full catalog, including models that do not serve chat. */
+	provider?: string;
 }
 
 export interface GetAvailableModelsResult {
@@ -2269,6 +2289,7 @@ export interface RpcWireCommands {
 	prompt: { params: PromptParams; result: PromptAck };
 	steer: { params: SteerParams; result: undefined };
 	follow_up: { params: FollowUpParams; result: undefined };
+	host_dictation_start: { params: HostDictationStartParams; result: HostDictationStartResult };
 	remove_queued_message: { params: RemoveQueuedMessageParams; result: RemoveQueuedMessageResult };
 	promote_queued_message: { params: PromoteQueuedMessageParams; result: PromoteQueuedMessageResult };
 	abort: { params: undefined; result: undefined };

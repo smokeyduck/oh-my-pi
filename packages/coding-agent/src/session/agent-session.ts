@@ -9765,6 +9765,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		if (options?.userInitiated ?? !options?.synthetic) this.#noteUserTurn();
 
 		const promptAttribution = options?.attribution ?? (options?.synthetic ? "agent" : "user");
+		const voiceLanguage =
+			!options?.synthetic && promptAttribution === "user" && templated === typedText
+				? options?.voiceLanguage
+				: undefined;
 
 		// If streaming, queue via steer()/followUp()/aside based on option
 		if (this.isStreaming) {
@@ -9783,6 +9787,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			const queued = await this.#queueUserMessage(expandedText, options?.images, streamingBehavior, {
 				timestamp: submittedAt,
 				attribution: promptAttribution,
+				voiceLanguage,
 				prependMessages: prependNotices,
 				rawText: typedText,
 				onPromptQueued: options?.onPromptQueued,
@@ -9852,6 +9857,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			const queued = await this.#queueUserMessage(expandedText, options?.images, streamingBehavior, {
 				timestamp: submittedAt,
 				attribution: promptAttribution,
+				voiceLanguage,
 				prependMessages: prependNotices,
 				rawText: typedText,
 				preprocessed: { images: normalizedImages },
@@ -9884,6 +9890,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 					content: userContent,
 					attribution: promptAttribution,
 					timestamp: submittedAt,
+					...(voiceLanguage && { voiceLanguage }),
 				};
 
 		if (this.activeVoiceCall) markDuringLiveCall(message);
@@ -10882,17 +10889,15 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			this.#throwIfExtensionCommand(text);
 		}
 
-		const queued = this.#expandQueuedMentions(
-			expandPromptTemplate(text, [...this.#promptTemplates]),
-			"steer",
-			options?.attribution,
-		);
+		const expandedText = expandPromptTemplate(text, [...this.#promptTemplates]);
+		const queued = this.#expandQueuedMentions(expandedText, "steer", options?.attribution);
 		// Stamp before image preprocessing so a queued image steer measures from
 		// the operator's submission, not after the vision-model description.
 		const submittedAt = Date.now();
 		await this.#queueUserMessage(queued.text, images, "steer", {
 			timestamp: submittedAt,
 			attribution: options?.attribution,
+			voiceLanguage: expandedText === text ? options?.voiceLanguage : undefined,
 			prependMessages: queued.prependMessages,
 			rawText: text,
 			onPromptQueued: options?.onPromptQueued,
@@ -10965,6 +10970,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			await this.#queueUserMessage(queued.text, images, "followUp", {
 				timestamp: submittedAt,
 				attribution: options?.attribution,
+				voiceLanguage: expandedText === text ? options?.voiceLanguage : undefined,
 				prependMessages: queued.prependMessages,
 				rawText: text,
 				onPromptQueued: options?.onPromptQueued,
@@ -11110,6 +11116,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		options?: {
 			timestamp?: number;
 			attribution?: MessageAttribution;
+			voiceLanguage?: string;
 			prependMessages?: readonly CustomMessage[];
 			/** Text the caller originally submitted, before slash/custom-command
 			 *  rewriting, prompt-template expansion, or `^model` mention substitution.
@@ -11148,6 +11155,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		},
 	): Promise<boolean> {
 		const attribution = options?.attribution ?? "user";
+		const voiceLanguage = attribution === "user" ? options?.voiceLanguage : undefined;
 		const timestamp = options?.timestamp;
 		const rawText = options?.rawText ?? text;
 		const preprocessed = options?.preprocessed;
@@ -11194,7 +11202,13 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		if (mode === "aside") {
 			if (await this.#sessionGenerationChanged(sessionGeneration)) return false;
 			const records: AgentMessage[] = [...prependMessages, ...attachmentSourceNotices];
-			const userMessage: AgentMessage = { role: "user", content, attribution, timestamp: timestamp ?? Date.now() };
+			const userMessage: AgentMessage = {
+				role: "user",
+				content,
+				attribution,
+				timestamp: timestamp ?? Date.now(),
+				...(voiceLanguage && { voiceLanguage }),
+			};
 			if (this.activeVoiceCall) markDuringLiveCall(userMessage);
 			this.#queuedMessageRawText.set(userMessage, rawText);
 			records.push(userMessage);
@@ -11216,6 +11230,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			attribution,
 			timestamp ?? Date.now(),
 			rawText,
+			voiceLanguage,
 		);
 		options?.onPromptQueued?.(queued);
 		options?.onPromptAdmitted?.();
@@ -11239,12 +11254,17 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		attribution: MessageAttribution,
 		timestamp: number,
 		rawText: string,
+		voiceLanguage?: string,
 	): AgentMessage[] {
 		this.#allowQueuedMessageDrainRetry();
-		const userMessage: AgentMessage =
-			mode === "followUp"
-				? { role: "user", content, attribution, timestamp }
-				: { role: "user", content, steering: true, attribution, timestamp };
+		const userMessage: AgentMessage = {
+			role: "user",
+			content,
+			attribution,
+			timestamp,
+			...(mode === "steer" && { steering: true }),
+			...(voiceLanguage && { voiceLanguage }),
+		};
 		if (this.activeVoiceCall) markDuringLiveCall(userMessage);
 		this.#queuedMessageRawText.set(userMessage, rawText);
 		const group = [...companions, userMessage];

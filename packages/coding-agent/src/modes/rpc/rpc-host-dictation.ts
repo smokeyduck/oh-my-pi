@@ -80,7 +80,7 @@ export class RpcHostDictationBridge {
 	 * Prepare the dictation model, then record from `host_dictation_audio`. Resolves with the state the
 	 * start settled in: `recording`, or `idle` when it was cancelled or failed (a notice says why).
 	 */
-	async start(): Promise<{ state: RpcHostDictationState }> {
+	async start(language?: string): Promise<{ state: RpcHostDictationState }> {
 		if (this.#state !== "idle") return { state: this.#state };
 		if (!cfgSttEnabled.get(this.#session.settings)) {
 			throw new Error("Speech-to-text is disabled. Enable it in settings: stt.enabled");
@@ -93,7 +93,7 @@ export class RpcHostDictationBridge {
 		this.#setState("preparing", generation);
 		const unsubscribe = this.#watchDownload(generation);
 		try {
-			await controller.start(this.#target(generation), this.#callbacks(generation));
+			await controller.start(this.#target(generation), this.#callbacks(generation), language);
 		} finally {
 			unsubscribe();
 		}

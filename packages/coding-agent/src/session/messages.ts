@@ -68,6 +68,7 @@ import { COLLAB_PROMPT_MESSAGE_TYPE } from "@oh-my-pi/pi-wire";
 import { readerIncludesThinking } from "@oh-my-pi/snapcompact";
 import liveEndedTemplate from "../live/prompts/live-ended.md" with { type: "text" };
 import voiceRequestTemplate from "../live/prompts/voice-request.md" with { type: "text" };
+import spokenInputTemplate from "../prompts/spoken-input.md" with { type: "text" };
 import userInterjectionTemplate from "../prompts/steering/user-interjection.md" with { type: "text" };
 import { cleanTinyMessage, formatTitleConversationContext, type TitleConversationTurn } from "../tiny/message-preproc";
 
@@ -1111,6 +1112,10 @@ registerMessageCacheInvalidator(message => {
 	convertGeneration++;
 });
 
+export function isVoiceLanguageCode(value: unknown): value is string {
+	return typeof value === "string" && /^[a-z]{2}$/.test(value);
+}
+
 /** Convert one message to its LLM fragment. `interruptedNext` is true only for an
  *  assistant turn immediately followed by its interrupted-thinking marker. */
 function convertOne(m: AgentMessage, interruptedNext: boolean): Message[] {
@@ -1231,9 +1236,23 @@ function convertOne(m: AgentMessage, interruptedNext: boolean): Message[] {
 			const converted = convertMessageToLlm(source);
 			return converted ? [converted] : [];
 		}
+		case "user": {
+			const converted = convertMessageToLlm(m);
+			if (converted?.role !== "user") return [];
+			if (converted.synthetic || converted.attribution !== "user" || !isVoiceLanguageCode(converted.voiceLanguage)) {
+				return [converted];
+			}
+			const marker: TextContent = {
+				type: "text",
+				text: prompt.render(spokenInputTemplate, { language: converted.voiceLanguage }),
+			};
+			const content = converted.content;
+			converted.content =
+				typeof content === "string" ? [marker, { type: "text", text: content }] : [marker, ...content];
+			return [converted];
+		}
 		case "branchSummary":
 		case "compactionSummary":
-		case "user":
 		case "developer":
 		case "toolResult": {
 			// Core roles share one transformer with agent-core —

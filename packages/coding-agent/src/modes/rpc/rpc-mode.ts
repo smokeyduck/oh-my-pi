@@ -21,7 +21,7 @@ import { toolWireSchema } from "@oh-my-pi/pi-ai/utils/schema";
 import { routedModelsAreEqual } from "@oh-my-pi/pi-catalog/models";
 import type { Theme } from "@oh-my-pi/pi-tui/theme/contract";
 import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
-import { $env, isRecord, logger, Snowflake, setProjectDir, toError } from "@oh-my-pi/pi-utils";
+import { $env, isRecord, logger, procmgr, Snowflake, setProjectDir, toError } from "@oh-my-pi/pi-utils";
 import { clearPluginRootsAndCaches, resolveActiveProjectRegistryPath } from "../../discovery/helpers";
 import {
 	type ExtensionAskDialogQuestion,
@@ -83,7 +83,7 @@ import type { DroppedPrompt, RestoredQueuedMessage } from "../../session/agent-s
 import { CACHE_WARMING_MODES } from "../../session/cache-warmer";
 import { desktopThinkingEnabled } from "../../session/desktop-thinking";
 import { probeSessionLeases } from "../../session/session-storage";
-import { SKILL_PROMPT_MESSAGE_TYPE, USER_INTERRUPT_LABEL } from "../../session/messages";
+import { isVoiceLanguageCode, SKILL_PROMPT_MESSAGE_TYPE, USER_INTERRUPT_LABEL } from "../../session/messages";
 import { findMostRecentNonEmptySession, findRecentSessionContinuation } from "../../session/session-listing";
 import { SessionManager } from "../../session/session-manager";
 import { setSessionPinned } from "../../session/session-pins";
@@ -700,6 +700,7 @@ const BACKGROUND_COMMANDS: ReadonlySet<string> = new Set<RpcCommand["type"]>([
 	"terminal_list",
 	"terminal_open",
 	"terminal_resize",
+	"terminal_shells",
 	"terminal_run_cli",
 	"tui_open",
 	"terminal_snapshot",
@@ -2147,10 +2148,12 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 	const browserHost = new RpcBrowserHost();
 	const terminalHost = new RpcTerminalHost({
 		output,
-		environment: async () => {
-			const { shell: configuredShell, env } = session.settings.getShellConfig();
+		environment: async shellPath => {
+			const { shell: configuredShell, env } = shellPath
+				? { shell: shellPath, env: procmgr.buildSpawnEnv(shellPath) }
+				: session.settings.getShellConfig();
 			return {
-				...resolveTerminalShell(process.env.SHELL, configuredShell),
+				...resolveTerminalShell(shellPath ? undefined : process.env.SHELL, configuredShell),
 				cwd: session.sessionManager.getCwd(),
 				env: interactivePtyEnv(env, { COLORTERM: "truecolor" }),
 			};
@@ -2752,6 +2755,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			if (!(await isCurrent())) return "cancelled";
 			let text = command.message;
 			let images = command.images;
+			let voiceLanguage = command.type === "abort_and_prompt" ? undefined : command.voiceLanguage;
 			const runner = session.extensionRunner;
 			if (runner?.hasHandlers("input")) {
 				const result = await runner.emitInput(text, images, "rpc");
@@ -2761,13 +2765,16 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 				if (result.images !== undefined) images = result.images;
 			}
 			if (!(await isCurrent())) return "cancelled";
-			if (!text.trim() && !images?.length) return "local";
+			if (!text.trim()) {
+				if (!images?.length) return "local";
+				voiceLanguage = undefined;
+			}
 			if (command.type === "steer") {
-				await session.steer(text, images);
+				await session.steer(text, images, voiceLanguage ? { voiceLanguage } : undefined);
 				return "admitted";
 			}
 			if (command.type === "follow_up") {
-				await session.followUp(text, images);
+				await session.followUp(text, images, voiceLanguage ? { voiceLanguage } : undefined);
 				return "admitted";
 			}
 			if (command.type === "prompt") {
@@ -2850,6 +2857,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 						return "local";
 					}
 					text = builtinResult.prompt;
+					voiceLanguage = undefined;
 				}
 			}
 			if (!(await isCurrent()) || !ticket) return "cancelled";
@@ -2858,6 +2866,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 				startPrompt: onPromptAdmitted =>
 					session.prompt(text, {
 						images,
+						voiceLanguage,
 						...(command.type === "prompt" ? { streamingBehavior: command.streamingBehavior } : {}),
 						onPromptAdmitted,
 					}),
@@ -2888,6 +2897,13 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 				"This collaboration session is read-only. Leave it before changing the session.",
 				"collab_read_only",
 			);
+		if (
+			(command.type === "prompt" || command.type === "steer" || command.type === "follow_up") &&
+			command.voiceLanguage !== undefined &&
+			!isVoiceLanguageCode(command.voiceLanguage)
+		) {
+			return error(id, command.type, "voiceLanguage must be a two-letter lowercase language code");
+		}
 
 		switch (command.type) {
 			case "negotiate_protocol": {
@@ -3429,8 +3445,11 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			// =================================================================
 
 			case "host_dictation_start": {
+				if (command.language !== undefined && !isVoiceLanguageCode(command.language)) {
+					return error(id, command.type, "language must be a two-letter lowercase language code");
+				}
 				try {
-					return success(id, "host_dictation_start", await hostDictation.start());
+					return success(id, "host_dictation_start", await hostDictation.start(command.language));
 				} catch (err) {
 					return error(id, "host_dictation_start", err instanceof Error ? err.message : String(err));
 				}
@@ -3453,11 +3472,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			// =================================================================
 
 			case "terminal_open":
-				return success(
-					id,
-					"terminal_open",
-					await terminalHost.open({ cols: command.cols, rows: command.rows, cwd: command.cwd }),
-				);
+				return success(id, "terminal_open", await terminalHost.open(command));
 
 			case "terminal_input":
 				terminalHost.input(command.terminalId, command.data);
@@ -3524,6 +3539,9 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 				await shown.promise;
 				return success(id, "tui_open");
 			}
+
+			case "terminal_shells":
+				return success(id, "terminal_shells", { shells: await terminalHost.listShells() });
 
 			case "terminal_list":
 				return success(id, "terminal_list", { terminals: terminalHost.list() });
@@ -3745,6 +3763,34 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			}
 
 			case "get_available_models": {
+				if (command.provider) {
+					if (command.forceRefresh) {
+						await session.modelRegistry.authStorage.credentials.reload();
+						await session.modelRegistry.refreshProvider(command.provider, "online", {
+							refreshCommandCredentials: true,
+						});
+						emitModelCatalogUpdate();
+					}
+					return success(id, "get_available_models", {
+						models: session.modelRegistry.getProviderModels(command.provider).map(model => ({
+							provider: model.provider,
+							id: model.id,
+							name: model.name,
+							api: model.api,
+							baseUrl: model.baseUrl,
+							reasoning: model.reasoning,
+							input: model.input,
+							cost: model.cost,
+							contextWindow: model.contextWindow,
+							maxTokens: model.maxTokens,
+						})),
+						discoveryStates: session.modelRegistry
+							.getProviderDiscoveryStates()
+							.filter(state => state.provider === command.provider),
+						refreshPending: false,
+						generation: session.modelRegistry.getCatalogGeneration(),
+					});
+				}
 				const result = await refreshModelCatalog(command.forceRefresh === true);
 				return success(id, "get_available_models", result);
 			}
@@ -3766,6 +3812,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 					models: models.map(model => ({
 						id: model.id,
 						name: model.name,
+						api: model.api,
 						reasoning: model.reasoning,
 						input: model.input,
 						...reportedModelLimits(model),

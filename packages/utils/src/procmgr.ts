@@ -5,7 +5,8 @@ import type { Subprocess } from "bun";
 import { getAgentDir, getProjectDir, MAIN_CONFIG_FILENAMES } from "./dirs";
 import { $env, filterChildShellEnv } from "./env";
 import { isExecutable } from "./executable";
-import { $which, $whichAll } from "./which";
+import { isFullyQualifiedPath } from "./path";
+import { $which, $whichAll, WhichCachePolicy } from "./which";
 
 export { isExecutable };
 export interface ShellConfig {
@@ -37,10 +38,8 @@ let capturedChildShellEnv: Record<string, string> | undefined;
  */
 let spawnEnvProjectDir: string | undefined;
 
-/**
- * Build the spawn environment (cached).
- */
-function buildSpawnEnv(shell: string): Record<string, string> {
+/** Build the scoped spawn environment without changing the agent's shell configuration. */
+export function buildSpawnEnv(shell: string): Record<string, string> {
 	const noCI = $env.PI_BASH_NO_CI || $env.CLAUDE_BASH_NO_CI;
 	spawnEnvProjectDir ??= getProjectDir();
 	return {
@@ -114,6 +113,8 @@ function buildConfig(shell: string): ShellConfig {
 	};
 }
 
+const POSIX_SHELL_DIRS = ["/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"];
+
 /**
  * Resolve a basic shell (bash or sh) as fallback.
  */
@@ -124,11 +125,10 @@ export function resolveBasicShell(): string | undefined {
 	}
 
 	if (process.platform !== "win32") {
-		const searchPaths = ["/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"];
 		const candidates = ["bash", "sh"];
 
 		for (const name of candidates) {
-			for (const dir of searchPaths) {
+			for (const dir of POSIX_SHELL_DIRS) {
 				const fullPath = path.join(dir, name);
 				if (fs.existsSync(fullPath)) return fullPath;
 			}
@@ -136,6 +136,17 @@ export function resolveBasicShell(): string | undefined {
 	}
 
 	return undefined;
+}
+
+function windowsGitRoots(env: Record<string, string | undefined>): (string | undefined)[] {
+	return [
+		env.ProgramFiles && path.join(env.ProgramFiles, "Git"),
+		env["ProgramFiles(x86)"] && path.join(env["ProgramFiles(x86)"], "Git"),
+		env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, "Programs", "Git"),
+		env.GIT_INSTALL_ROOT,
+		env.SCOOP && path.join(env.SCOOP, "apps", "git", "current"),
+		env.USERPROFILE && path.join(env.USERPROFILE, "scoop", "apps", "git", "current"),
+	];
 }
 
 /**
@@ -159,15 +170,7 @@ export function resolveBasicShell(): string | undefined {
  * Exported for tests; `env` overrides Bun.env-based discovery.
  */
 export function resolveWindowsShell(env: Record<string, string | undefined> = Bun.env): string {
-	const gitRoots = [
-		env.ProgramFiles && path.join(env.ProgramFiles, "Git"),
-		env["ProgramFiles(x86)"] && path.join(env["ProgramFiles(x86)"], "Git"),
-		env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, "Programs", "Git"),
-		env.GIT_INSTALL_ROOT,
-		env.SCOOP && path.join(env.SCOOP, "apps", "git", "current"),
-		env.USERPROFILE && path.join(env.USERPROFILE, "scoop", "apps", "git", "current"),
-	];
-	for (const root of gitRoots) {
+	for (const root of windowsGitRoots(env)) {
 		if (!root) continue;
 		const candidate = path.join(root, "bin", "bash.exe");
 		if (fs.existsSync(candidate)) return candidate;
@@ -176,10 +179,7 @@ export function resolveWindowsShell(env: Record<string, string | undefined> = Bu
 	// `System32\bash.exe` (and its WindowsApps alias) launches WSL: a Linux shell that cannot run
 	// Windows paths or programs as given.
 	const systemRoot = `${(env.SystemRoot || env.windir || "C:\\Windows").toLowerCase()}\\`;
-	const bashOnPath = $whichAll("bash.exe").find(candidate => {
-		const lower = candidate.toLowerCase();
-		return !lower.startsWith(systemRoot) && !lower.includes("\\microsoft\\windowsapps\\");
-	});
+	const bashOnPath = $whichAll("bash.exe").find(candidate => !isWindowsBashLauncher(candidate, systemRoot));
 	if (bashOnPath) return bashOnPath;
 
 	const shOnPath = $which("sh.exe");
@@ -189,6 +189,93 @@ export function resolveWindowsShell(env: Record<string, string | undefined> = Bu
 	}
 
 	return env.ComSpec || env.COMSPEC || "C:\\Windows\\System32\\cmd.exe";
+}
+
+function isWindowsBashLauncher(candidate: string, lowerSystemRoot: string): boolean {
+	const lower = candidate.toLowerCase();
+	return lower.startsWith(lowerSystemRoot) || lower.includes("\\microsoft\\windowsapps\\");
+}
+
+export interface TerminalShellProfile {
+	id: "bash" | "git-bash" | "zsh" | "fish" | "sh" | "powershell" | "pwsh" | "cmd";
+	path: string;
+}
+
+/** Discover currently executable user-terminal choices, independently of agent shell settings. */
+export async function discoverTerminalShells(
+	env: Record<string, string | undefined> = Bun.env,
+): Promise<TerminalShellProfile[]> {
+	const windows = process.platform === "win32";
+	const systemRoot = windows ? path.normalize(env.SystemRoot || env.windir || "C:\\Windows") : undefined;
+	const lowerSystemRoot = systemRoot ? `${systemRoot.toLowerCase().replace(/\\+$/, "")}\\` : undefined;
+	const profiles: TerminalShellProfile[] = [];
+	const seen = new Set<string>();
+	function add(id: TerminalShellProfile["id"], candidate: string | null | undefined): void {
+		if (!candidate || !isFullyQualifiedPath(candidate) || !isExecutable(candidate)) return;
+		let canonical: string;
+		try {
+			canonical = fs.realpathSync(candidate);
+		} catch {
+			return;
+		}
+		if (
+			lowerSystemRoot &&
+			(id === "bash" || id === "git-bash" || id === "sh") &&
+			(isWindowsBashLauncher(path.normalize(candidate), lowerSystemRoot) ||
+				isWindowsBashLauncher(canonical, lowerSystemRoot))
+		) {
+			return;
+		}
+		const key = windows ? canonical.toLowerCase() : canonical;
+		if (seen.has(key)) return;
+		seen.add(key);
+		// Keep the invocation path: a symlink's basename can affect shell startup.
+		profiles.push({ id, path: candidate });
+	}
+
+	if (systemRoot) {
+		const searchPath =
+			env.PATH?.split(path.delimiter).filter(dir => isFullyQualifiedPath(dir)).join(path.delimiter) ?? "";
+		const onPath = (name: string) => $whichAll(`${name}.exe`, { PATH: searchPath });
+		for (const root of windowsGitRoots(env)) {
+			if (root) add("git-bash", path.join(root, "bin", "bash.exe"));
+		}
+		for (const id of ["bash", "sh"] as const) {
+			for (const candidate of onPath(id)) {
+				// The Git for Windows wrappers and the binaries in usr/bin represent one profile.
+				const dir = path.dirname(candidate);
+				const parent = path.dirname(dir);
+				const root = path.basename(parent).toLowerCase() === "usr" ? path.dirname(parent) : parent;
+				const gitBash = path.join(root, "bin", "bash.exe");
+				if (isExecutable(path.join(root, "cmd", "git.exe")) && isExecutable(gitBash)) add("git-bash", gitBash);
+				else add(id, candidate);
+			}
+		}
+		for (const id of ["pwsh", "powershell", "cmd"] as const) {
+			for (const candidate of onPath(id)) add(id, candidate);
+		}
+		for (const programFiles of [env.ProgramFiles, env["ProgramFiles(x86)"]]) {
+			if (programFiles) add("pwsh", path.join(programFiles, "PowerShell", "7", "pwsh.exe"));
+		}
+		add("powershell", path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"));
+		const comSpec = env.ComSpec || env.COMSPEC;
+		if (comSpec && path.basename(comSpec).toLowerCase() === "cmd.exe") add("cmd", comSpec);
+		add("cmd", path.join(systemRoot, "System32", "cmd.exe"));
+	} else {
+		const shellIds = ["bash", "zsh", "fish", "sh", "pwsh"] as const;
+		const registered = await Bun.file("/etc/shells").text().catch(() => "");
+		const candidates = [env.SHELL, ...registered.split("\n").map(line => line.trim())];
+		for (const candidate of candidates) {
+			if (!candidate || candidate.startsWith("#")) continue;
+			const id = shellIds.find(name => name === path.basename(candidate));
+			if (id) add(id, candidate);
+		}
+		for (const id of shellIds) {
+			add(id, $which(id, { PATH: env.PATH ?? "", cache: WhichCachePolicy.Bypass, requireAbsolutePaths: true }));
+			for (const dir of POSIX_SHELL_DIRS) add(id, path.join(dir, id));
+		}
+	}
+	return profiles;
 }
 
 /**

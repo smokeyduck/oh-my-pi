@@ -54,6 +54,17 @@
 				"clientOmit": []
 			},
 			{
+				"name": "host_dictation_start",
+				"doc": "Start dictation from host microphone audio.",
+				"params": "HostDictationStartParams",
+				"result": "HostDictationStartResult",
+				"nullable": false,
+				"unwrap": null,
+				"timeoutMs": null,
+				"completion": null,
+				"clientOmit": []
+			},
+			{
 				"name": "remove_queued_message",
 				"doc": "Remove one pending queued message by its queue-chip text.",
 				"params": "RemoveQueuedMessageParams",
@@ -1308,6 +1319,10 @@
 				},
 				"timestamp": {
 					"type": "number"
+				},
+				"voiceLanguage": {
+					"type": "string",
+					"description": "Two-letter lowercase language code of this transcribed spoken message."
 				},
 				"parentIrc": {
 					"$ref": "#/$defs/ParentIrc"
@@ -3219,6 +3234,9 @@
 				"name": {
 					"type": "string"
 				},
+				"api": {
+					"type": "string"
+				},
 				"reasoning": {
 					"type": "boolean"
 				},
@@ -3255,6 +3273,7 @@
 			"required": [
 				"id",
 				"name",
+				"api",
 				"reasoning",
 				"input",
 				"contextWindow",
@@ -7116,6 +7135,10 @@
 				},
 				"streamingBehavior": {
 					"$ref": "#/$defs/StreamingBehavior"
+				},
+				"voiceLanguage": {
+					"type": "string",
+					"description": "Two-letter lowercase language code for transcribed spoken input."
 				}
 			},
 			"required": [
@@ -7134,6 +7157,10 @@
 						"$ref": "#/$defs/ImageContent"
 					},
 					"description": "Images attached to the message."
+				},
+				"voiceLanguage": {
+					"type": "string",
+					"description": "Two-letter lowercase language code for transcribed spoken input."
 				}
 			},
 			"required": [
@@ -7152,10 +7179,40 @@
 						"$ref": "#/$defs/ImageContent"
 					},
 					"description": "Images attached to the message."
+				},
+				"voiceLanguage": {
+					"type": "string",
+					"description": "Two-letter lowercase language code for transcribed spoken input."
 				}
 			},
 			"required": [
 				"message"
+			]
+		},
+		"HostDictationStartParams": {
+			"type": "object",
+			"properties": {
+				"language": {
+					"type": "string",
+					"description": "Two-letter lowercase language code for this capture only."
+				}
+			}
+		},
+		"HostDictationStartResult": {
+			"type": "object",
+			"properties": {
+				"state": {
+					"enum": [
+						"preparing",
+						"recording",
+						"transcribing",
+						"idle"
+					],
+					"type": "string"
+				}
+			},
+			"required": [
+				"state"
 			]
 		},
 		"RemoveQueuedMessageParams": {
@@ -7710,6 +7767,10 @@
 				"forceRefresh": {
 					"type": "boolean",
 					"description": "Refresh the catalog before listing instead of serving the cache."
+				},
+				"provider": {
+					"type": "string",
+					"description": "List one provider's full catalog, including models that do not serve chat."
 				}
 			}
 		},

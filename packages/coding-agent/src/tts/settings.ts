@@ -42,7 +42,7 @@ export const cfgTtsLocalSpeed = register({
 export const cfgSpeechEnabled = register({
 	id: "speech.enabled",
 	type: "boolean",
-	default: false,
+	default: process.env.WISA_STUDIO_DEFAULTS === "1",
 	ui: {
 		tab: "providers",
 		group: "Services",

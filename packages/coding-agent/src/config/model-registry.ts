@@ -84,7 +84,7 @@ import {
 } from "@oh-my-pi/pi-catalog/provider-models";
 import { toModelSpec } from "@oh-my-pi/pi-catalog/provider-models/bundled-references";
 import { withThinkingCapability } from "@oh-my-pi/pi-catalog/thinking-capability";
-import { apiServesKind, modelKind, type ModelKind } from "@oh-my-pi/pi-catalog/types";
+import { apiServesKind, modelKind, type ModelKind, runnerApiKind } from "@oh-my-pi/pi-catalog/types";
 import { isOfficialCodexApiUrl } from "@oh-my-pi/pi-catalog/wire/codex";
 import { getAgentDir, isBunTestRuntime, logger, wrapFetchForExtraCa } from "@oh-my-pi/pi-utils";
 import { groupModelCandidates, resolveProviderModelReference } from "../config/model-resolver";
@@ -1379,7 +1379,10 @@ export class ModelRegistry {
 					this.#markInitialRefreshSettled();
 				}
 				if (this.#queuedBackgroundRefreshStrategy) {
-					this.#startBackgroundRefresh(this.#queuedBackgroundRefreshStrategy, this.#queuedBackgroundRefreshOptions);
+					this.#startBackgroundRefresh(
+						this.#queuedBackgroundRefreshStrategy,
+						this.#queuedBackgroundRefreshOptions,
+					);
 				}
 			});
 		this.#backgroundRefresh = drainPromise;
@@ -2388,6 +2391,17 @@ export class ModelRegistry {
 	/** Merge custom models with built-in, replacing by provider+id match */
 	#mergeCustomModels(builtInModels: Model<Api>[], customModels: CustomModelOverlay[]): Model<Api>[] {
 		return mergeByModelKey(builtInModels, customModels, (existingModel, customModel) => {
+			// Old AskWisa configurations may pin a chat API on a media ID. When the
+			// same endpoint advertises its media task, keep that route and the user's metadata.
+			const kind = existingModel && existingModel.api !== customModel.api ? runnerApiKind(existingModel.api) : undefined;
+			const api =
+				existingModel &&
+				(kind === "image" || kind === "tts" || kind === "video") &&
+				runnerApiKind(customModel.api) !== kind &&
+				isWisaGateway(existingModel.provider, existingModel.baseUrl) &&
+				isWisaGateway(customModel.provider, customModel.baseUrl)
+					? existingModel.api
+					: customModel.api;
 			// Same-id custom definitions replace bundled transport behavior, so the
 			// patch is applied with the `replace` transport policy.
 			const model = existingModel
@@ -2396,10 +2410,10 @@ export class ModelRegistry {
 							...existingModel,
 							id: customModel.id,
 							provider: customModel.provider,
-							api: customModel.api,
+							api,
 							baseUrl: customModel.baseUrl,
 						},
-						customModel,
+						api === customModel.api ? customModel : { ...customModel, api, kind },
 						"replace",
 					)
 				: finalizeCustomModel(customModel, { useDefaults: true });

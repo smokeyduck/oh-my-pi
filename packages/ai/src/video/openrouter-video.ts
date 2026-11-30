@@ -31,7 +31,7 @@ const videoJobSchema = type({
 	"polling_url?": "string",
 	"generation_id?": "string",
 	"unsigned_urls?": "string[]",
-	"error?": "string",
+	"error?": "string | object | null",
 	"usage?": "object",
 });
 
@@ -116,13 +116,19 @@ async function decodeJob(response: Response, model: Model<Api>): Promise<VideoJo
 		);
 	}
 	const usage = decodeUsage(parsed.usage);
+	const error =
+		typeof parsed.error === "string"
+			? parsed.error
+			: parsed.error && "message" in parsed.error && typeof parsed.error.message === "string"
+				? parsed.error.message
+				: undefined;
 	return {
 		id: parsed.id,
 		status: parsed.status,
 		...(parsed.polling_url !== undefined && { pollingUrl: parsed.polling_url }),
 		...(parsed.generation_id !== undefined && { generationId: parsed.generation_id }),
 		...(parsed.unsigned_urls !== undefined && { contentUrls: parsed.unsigned_urls }),
-		...(parsed.error !== undefined && { error: parsed.error }),
+		...(error !== undefined && { error }),
 		...(usage !== undefined && { usage }),
 	};
 }

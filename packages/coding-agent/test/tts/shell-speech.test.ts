@@ -19,6 +19,25 @@ import type { VocalizerPlayer } from "@oh-my-pi/pi-coding-agent/tts/vocalizer";
 import { encodeWav } from "@oh-my-pi/pi-coding-agent/tts/wav";
 import { ShellSpeechOp } from "@oh-my-pi/pi-natives";
 
+test("Studio defaults to speech enabled without overriding a saved off setting", () => {
+	const script = `
+		import { Settings } from "./src/config/settings";
+		import { cfgSpeechEnabled } from "./src/tts/settings";
+		console.log(JSON.stringify([
+			cfgSpeechEnabled.get(Settings.isolated()),
+			cfgSpeechEnabled.get(Settings.isolated({ "speech.enabled": false })),
+		]));
+	`;
+	for (const studio of [false, true]) {
+		const run = Bun.spawnSync([process.execPath, "-e", script], {
+			cwd: path.resolve(import.meta.dir, "../.."),
+			env: { ...process.env, WISA_STUDIO_DEFAULTS: studio ? "1" : "0" },
+		});
+		expect(run.exitCode, run.stderr.toString()).toBe(0);
+		expect(JSON.parse(run.stdout.toString())).toEqual([studio, false]);
+	}
+});
+
 function requireModel(provider: GeneratedProvider, id: string): Model {
 	const model = getBundledModel(provider, id);
 	if (!model) throw new Error(`Missing bundled test model: ${provider}/${id}`);

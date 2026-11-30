@@ -293,6 +293,8 @@ class UserMessage(TypedDict):
     role: Literal["user"]
     content: MessageContent
     timestamp: float
+    voiceLanguage: NotRequired[str]
+    """Two-letter lowercase language code of this transcribed spoken message."""
     parentIrc: NotRequired[ParentIrc]
     synthetic: NotRequired[bool]
     steering: NotRequired[bool]
@@ -820,6 +822,7 @@ class DiscoveredModel:
     """A model an endpoint offers, as `discover_provider_models` reports it."""
     id: str
     name: str
+    api: str
     reasoning: bool
     input: tuple[str, ...]
     """Accepted input modalities, e.g. `text`, `image`."""
@@ -1973,6 +1976,11 @@ class NegotiateProtocolResult:
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
+class HostDictationStartResult:
+    state: Literal["preparing", "recording", "transcribing", "idle"]
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
 class AbortAndDeliverQueueResult:
     aborted: bool
 
@@ -2498,6 +2506,7 @@ def parse_discovered_model(value: object, path: str = "DiscoveredModel") -> Disc
     return DiscoveredModel(
         id=required(payload, "id", decode_str, path),
         name=required(payload, "name", decode_str, path),
+        api=required(payload, "api", decode_str, path),
         reasoning=required(payload, "reasoning", decode_bool, path),
         input=required(payload, "input", array(decode_str), path),
         context_window=required(payload, "contextWindow", nullable(decode_int), path),
@@ -3763,6 +3772,13 @@ def parse_negotiate_protocol_result(value: object, path: str = "NegotiateProtoco
     )
 
 
+def parse_host_dictation_start_result(value: object, path: str = "HostDictationStartResult") -> HostDictationStartResult:
+    payload = expect_object(value, path)
+    return HostDictationStartResult(
+        state=required(payload, "state", cast('Decoder[Literal["preparing", "recording", "transcribing", "idle"]]', literal(frozenset({"preparing", "recording", "transcribing", "idle"}))), path),
+    )
+
+
 def parse_abort_and_deliver_queue_result(value: object, path: str = "AbortAndDeliverQueueResult") -> AbortAndDeliverQueueResult:
     payload = expect_object(value, path)
     return AbortAndDeliverQueueResult(
@@ -3955,21 +3971,32 @@ class WireClient:
     def _listen(self, frame_type: str, listener: Callable[..., None]) -> Callable[[], None]:
         raise NotImplementedError
 
-    def steer(self, message: str, *, images: Sequence[ImageContent] | None = None) -> None:
+    def steer(self, message: str, *, images: Sequence[ImageContent] | None = None, voice_language: str | None = None) -> None:
         """Queue a steering message."""
         params: dict[str, object] = {}
         params["message"] = message
         if images is not None:
             params["images"] = list(images)
+        if voice_language is not None:
+            params["voiceLanguage"] = voice_language
         self._command("steer", params)
 
-    def follow_up(self, message: str, *, images: Sequence[ImageContent] | None = None) -> None:
+    def follow_up(self, message: str, *, images: Sequence[ImageContent] | None = None, voice_language: str | None = None) -> None:
         """Queue a follow-up message."""
         params: dict[str, object] = {}
         params["message"] = message
         if images is not None:
             params["images"] = list(images)
+        if voice_language is not None:
+            params["voiceLanguage"] = voice_language
         self._command("follow_up", params)
+
+    def host_dictation_start(self, language: str | None = None) -> HostDictationStartResult:
+        """Start dictation from host microphone audio."""
+        params: dict[str, object] = {}
+        if language is not None:
+            params["language"] = language
+        return parse_host_dictation_start_result(self._command("host_dictation_start", params), "host_dictation_start")
 
     def remove_queued_message(self, message: str, queue: QueuedMessageQueue) -> RemoveQueuedMessageResult:
         """Remove one pending queued message by its queue-chip text."""
@@ -4182,11 +4209,13 @@ class WireClient:
         data = self._command("cycle_model", params)
         return None if data is None else parse_model_cycle_result(data, "cycle_model")
 
-    def get_available_models(self, force_refresh: bool | None = None) -> tuple[ModelInfo, ...]:
+    def get_available_models(self, *, force_refresh: bool | None = None, provider: str | None = None) -> tuple[ModelInfo, ...]:
         """List available models."""
         params: dict[str, object] = {}
         if force_refresh is not None:
             params["forceRefresh"] = force_refresh
+        if provider is not None:
+            params["provider"] = provider
         return required(expect_object(self._command("get_available_models", params), "get_available_models"), "models", array(parse_model_info), "get_available_models")
 
     def discover_provider_models(self, api: str, base_url: str, *, provider: str | None = None, api_key: str | None = None, auth_header: bool | None = None, headers: dict[str, str] | None = None, discovery_type: Literal["ollama", "llama.cpp", "lm-studio", "openai-models-list", "proxy", "litellm"] | None = None, timeout_ms: int | None = None) -> tuple[DiscoveredModel, ...]:
@@ -4801,6 +4830,7 @@ __all__ = [
     "GoalUpdatedEvent",
     "HandoffResult",
     "HookMessage",
+    "HostDictationStartResult",
     "HostToolDefinition",
     "HostUriSchemeDefinition",
     "ImageContent",
@@ -5017,6 +5047,7 @@ __all__ = [
     "parse_goal_updated_event",
     "parse_handoff_result",
     "parse_hook_message",
+    "parse_host_dictation_start_result",
     "parse_host_tool_definition",
     "parse_host_uri_scheme_definition",
     "parse_image_content",

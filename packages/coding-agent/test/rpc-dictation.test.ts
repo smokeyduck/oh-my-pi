@@ -359,6 +359,59 @@ async function cleanup(h: { child: { kill(): void; exited: Promise<number> }; st
 }
 
 describe("dictation over RPC", () => {
+	test("validates capture languages and carries only real spoken input through RPC message events", async () => {
+		const h = await rpcHarness({ disabled: true });
+		try {
+			for (const [index, language] of ["VI", "en-US", "", 42, null, "vi\n"].entries()) {
+				expect(await h.command(`bad-start-${index}`, { type: "host_dictation_start", language })).toMatchObject({
+					success: false,
+					error: expect.stringContaining("two-letter lowercase"),
+				});
+			}
+			expect(await h.command("valid-start", { type: "host_dictation_start", language: "vi" })).toMatchObject({
+				success: false,
+				error: expect.stringContaining("disabled"),
+			});
+
+			const voiceInputs = [
+				["prompt", "vi"],
+				["steer", "en"],
+				["follow_up", "zh"],
+			] as const;
+			for (const [type, voiceLanguage] of voiceInputs) {
+				expect(await h.command(`bad-${type}`, { type, message: "bad voice input", voiceLanguage: "EN" })).toMatchObject({
+					success: false,
+					error: expect.stringContaining("voiceLanguage"),
+				});
+				const message = `transcript via ${type}`;
+				const start = h.frames.length;
+				expect(await h.command(type, { type, message, voiceLanguage })).toMatchObject({ success: true });
+				while (!h.frames.slice(start).some(frame => frame.type === "agent_end")) await h.receive();
+				const expected = { role: "user", voiceLanguage, content: [{ type: "text", text: message }] };
+				for (const event of ["message_start", "message_end"]) {
+					expect(h.frames.slice(start)).toContainEqual(
+						expect.objectContaining({ type: event, message: expect.objectContaining(expected) }),
+					);
+				}
+			}
+
+			const start = h.frames.length;
+			expect(await h.command("typed", { type: "prompt", message: "typed text" })).toMatchObject({ success: true });
+			while (!h.frames.slice(start).some(frame => frame.type === "agent_end")) await h.receive();
+			const typedEvents = h.frames.slice(start).filter(frame => frame.type === "message_start" || frame.type === "message_end");
+			expect(typedEvents).toContainEqual(
+				expect.objectContaining({ type: "message_end", message: expect.objectContaining({ role: "user" }) }),
+			);
+			for (const frame of typedEvents) expect(frame.message).not.toHaveProperty("voiceLanguage");
+			expect(await h.command("history", { type: "get_messages" })).toMatchObject({
+				success: true,
+				data: { messages: expect.arrayContaining([expect.objectContaining({ role: "user", voiceLanguage: "zh" })]) },
+			});
+		} finally {
+			await cleanup(h);
+		}
+	}, 10_000);
+
 	test("disabled native speech input rejects dictation without starting a capture", async () => {
 		const h = await rpcHarness({ disabled: true });
 		try {

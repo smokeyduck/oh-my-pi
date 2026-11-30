@@ -530,6 +530,7 @@ export function discoverModelsByProviderType(
 export function applyWisaDefaults(config: DiscoveryProviderConfig, models: Model<Api>[]): Model<Api>[] {
 	if (!isWisaGateway(config.provider, config.baseUrl)) return models;
 	return models.map(model => {
+		if (runnerApiKind(model.api)) return model;
 		const api = config.wisaDefaults ? wisaModelApi(model.id) : config.api;
 		return api === model.api
 			? model
@@ -1050,6 +1051,27 @@ function extractOpenAIModelsListOutputTask(item: {
 			return undefined;
 	}
 }
+
+/** AskWisa advertises the output task and the exact gateway paths that serve it. */
+function wisaMediaTask(mode: unknown, endpoints: unknown): { kind: KindApiKind; api: Api } | undefined {
+	if (!Array.isArray(endpoints)) return undefined;
+	if (mode === "image" && endpoints.includes("/v1/images/generations")) {
+		return { kind: "image", api: "openai-images" };
+	}
+	if (mode === "voice" && endpoints.includes("/v1/audio/speech")) {
+		return { kind: "tts", api: "openai-speech" };
+	}
+	if (
+		mode === "video" &&
+		endpoints.includes("/v1/videos") &&
+		endpoints.includes("/v1/videos/{video_id}") &&
+		endpoints.includes("/v1/videos/{video_id}/content")
+	) {
+		return { kind: "video", api: "openrouter-video" };
+	}
+	return undefined;
+}
+
 /**
  * Reasoning tiers omp can send as `reasoning_effort` on OpenAI-compatible
  * chat routes. `none` is the wire off-switch rather than an effort tier,
@@ -1345,6 +1367,7 @@ export async function discoverOpenAIModelsList(
 		display_name?: unknown;
 		max_model_len?: unknown;
 		context_length?: unknown;
+		context_window?: unknown;
 		max_input_tokens?: unknown;
 		max_output_tokens?: unknown;
 		max_completion_tokens?: unknown;
@@ -1358,6 +1381,8 @@ export async function discoverOpenAIModelsList(
 		output_modalities?: unknown;
 		architecture?: unknown;
 		mode?: unknown;
+		supported_endpoints?: unknown;
+		chat_completions?: unknown;
 		pricing?: unknown;
 		metadata?: unknown;
 		supported_reasoning_levels?: unknown;
@@ -1429,10 +1454,15 @@ export async function discoverOpenAIModelsList(
 	const models = payload.data ?? [];
 	const references = getBundledModelReferenceIndex();
 	const specs: ModelSpec<Api>[] = [];
+	const wisaGateway = isWisaGateway(providerConfig.provider, providerConfig.baseUrl);
 	for (const item of models) {
+		if (!item || typeof item.id !== "string") continue;
 		const id = item.id;
 		if (!id) continue;
-		if (providerConfig.discovery.type === "litellm" && !isSelectableLiteLLMModelMode(item.mode)) continue;
+		const mediaTask = wisaGateway ? wisaMediaTask(item.mode, item.supported_endpoints) : undefined;
+		if (!mediaTask && providerConfig.discovery.type === "litellm" && !isSelectableLiteLLMModelMode(item.mode))
+			continue;
+		if (wisaGateway && !mediaTask && item.chat_completions === false) continue;
 		const nativeMetadataForModel = nativeMetadata?.get(id);
 		// Thin OpenAI-compatible proxies frequently omit `context_length`/
 		// `max_model_len` on `/v1/models`, leaving discovered models pinned at
@@ -1448,17 +1478,16 @@ export async function discoverOpenAIModelsList(
 		// reasoning ladder: `display_name`, `context_window`, `input_modalities`.
 		const metadata = isRecord(item.metadata) ? item.metadata : undefined;
 		const advertisedName = typeof metadata?.display_name === "string" ? metadata.display_name.trim() : "";
-		const input =
-			nativeMetadataForModel?.input ??
+		const input = nativeMetadataForModel?.input ??
 			extractOpenAIModelsListInputCapabilities(item) ??
-			inheritReferenceInput(reference, providerConfig.provider, id) ??
-			["text"];
+			inheritReferenceInput(reference, providerConfig.provider, id) ?? ["text"];
 		const limits = isRecord(item.limits) ? item.limits : undefined;
 		const reportedLimitsContextWindow = nestedLimitsContextWindow(limits);
 		const reportedMaxTokens = advertisedOutputTokenLimit(item, limits);
 		const reportedContextWindow =
 			toPositiveNumberOrUndefined(item.max_model_len) ??
 			toPositiveNumberOrUndefined(item.context_length) ??
+			(wisaGateway ? toPositiveNumberOrUndefined(item.context_window) : undefined) ??
 			toPositiveNumberOrUndefined(metadata?.context_window) ??
 			reportedLimitsContextWindow ??
 			toPositiveNumberOrUndefined(item.max_input_tokens) ??
@@ -1471,9 +1500,11 @@ export async function discoverOpenAIModelsList(
 		// cannot serve (issue #13021). LM Studio lists decision models beside chat
 		// models on `/v1/models`; only its native listing says they answer on
 		// `/v1/decisions`, OpenAI's Decisions API.
-		const task: { kind: ModelKind; api: Api } | undefined = nativeMetadataForModel?.decision
-			? { kind: "judge", api: "openai-decisions" }
-			: extractOpenAIModelsListOutputTask(item);
+		const task: { kind: ModelKind; api: Api } | undefined =
+			mediaTask ??
+			(nativeMetadataForModel?.decision
+				? { kind: "judge", api: "openai-decisions" }
+				: extractOpenAIModelsListOutputTask(item));
 		if (task) {
 			specs.push({
 				id,
@@ -1487,15 +1518,15 @@ export async function discoverOpenAIModelsList(
 				supportsTools: false,
 				cost: perTokenPricingCost(task.kind === "embedding" ? item.pricing : undefined),
 				// Embeddings, judges, speech and transcription cap their input by
-				// context; image jobs carry no token window. None produces output tokens.
-				contextWindow: task.kind === "image" ? null : reportedContextWindow,
+				// context; image and video jobs carry no token window. None produces output tokens.
+				contextWindow: task.kind === "image" || task.kind === "video" ? null : reportedContextWindow,
 				maxTokens: null,
 				headers: baseHeaders,
 			} as ModelSpec<Api>);
 			continue;
 		}
 		const api =
-			providerConfig.wisaDefaults && isWisaGateway(providerConfig.provider, providerConfig.baseUrl)
+			providerConfig.wisaDefaults && wisaGateway
 				? wisaModelApi(id)
 				: providerConfig.discovery.type === "litellm"
 					? resolveLiteLLMApi(item, id, providerConfig.api)
@@ -1748,10 +1779,8 @@ export async function discoverProxyModels(
 		// `input_modalities`, OpenRouter-style `architecture.input_modalities`,
 		// and a flat `input` array. Fall back to a compatible reference, not
 		// another provider's alias for a different wire id.
-		const input =
-			extractOpenAIModelsListInputCapabilities(item) ??
-			inheritReferenceInput(reference, providerConfig.provider, id) ??
-			["text"];
+		const input = extractOpenAIModelsListInputCapabilities(item) ??
+			inheritReferenceInput(reference, providerConfig.provider, id) ?? ["text"];
 		const limits = isRecord(item.limits) ? item.limits : undefined;
 		const reportedMaxTokens = advertisedOutputTokenLimit(item, limits);
 		const contextWindow =

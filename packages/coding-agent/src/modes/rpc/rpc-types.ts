@@ -34,6 +34,7 @@ import type {
 	ToolExample,
 } from "@oh-my-pi/pi-ai";
 import type { ModelKind } from "@oh-my-pi/pi-catalog/types";
+import type { TerminalShellProfile } from "@oh-my-pi/pi-utils/procmgr";
 import type { ProviderDiscoveryState } from "../../config/model-provider-discovery";
 import type { AgentModelSelectionSource } from "../../config/model-resolver";
 import type { BashResult } from "../../exec/bash-executor";
@@ -97,10 +98,11 @@ export type RpcCommand =
 			type: "prompt";
 			message: string;
 			images?: ImageContent[];
+			voiceLanguage?: string;
 			streamingBehavior?: "steer" | "followUp";
 	  }
-	| { id?: string; type: "steer"; message: string; images?: ImageContent[] }
-	| { id?: string; type: "follow_up"; message: string; images?: ImageContent[] }
+	| { id?: string; type: "steer"; message: string; images?: ImageContent[]; voiceLanguage?: string }
+	| { id?: string; type: "follow_up"; message: string; images?: ImageContent[]; voiceLanguage?: string }
 	| {
 			id?: string;
 			type: "remove_queued_message";
@@ -178,12 +180,12 @@ export type RpcCommand =
 	| { id?: string; type: "live_mute"; muted?: boolean }
 	// Host-fed dictation (the host's microphone feeding the dictation model; see rpc-host-dictation.ts).
 	// `host_dictation_audio.pcm16Base64` is little-endian PCM16 mono at 16 kHz.
-	| { id?: string; type: "host_dictation_start" }
+	| { id?: string; type: "host_dictation_start"; language?: string }
 	| { id?: string; type: "host_dictation_audio"; pcm16Base64: string }
 	| { id?: string; type: "host_dictation_stop" }
 	| { id?: string; type: "host_dictation_cancel" }
 	// Interactive terminals (host-rendered PTYs; see rpc-terminal.ts)
-	| { id?: string; type: "terminal_open"; cols?: number; rows?: number; cwd?: string }
+	| { id?: string; type: "terminal_open"; cols?: number; rows?: number; cwd?: string; shellPath?: string }
 	/** Run an omp subcommand that brings its own terminal UI in a revealed terminal. */
 	| { id?: string; type: "terminal_run_cli"; subcommand: RpcTerminalCliSubcommand; args?: string[] }
 	/** Open a TUI-only screen in a revealed terminal; resolves once it is showing. */
@@ -192,6 +194,7 @@ export type RpcCommand =
 	| { id?: string; type: "terminal_resize"; terminalId: string; cols: number; rows: number }
 	| { id?: string; type: "terminal_close"; terminalId: string }
 	| { id?: string; type: "terminal_list" }
+	| { id?: string; type: "terminal_shells" }
 	| { id?: string; type: "terminal_snapshot"; terminalId: string }
 	/**
 	 * Opt in to running `pty: true` bash calls in a host terminal (`terminal_opened`
@@ -218,7 +221,7 @@ export type RpcCommand =
 			role?: string;
 	  }
 	| { id?: string; type: "cycle_model"; direction?: "forward" | "backward" }
-	| { id?: string; type: "get_available_models"; forceRefresh?: boolean }
+	| { id?: string; type: "get_available_models"; forceRefresh?: boolean; provider?: string }
 	| { id?: string; type: "get_model_picker"; query?: string; limit?: number }
 	| {
 			id?: string;
@@ -1457,6 +1460,7 @@ export interface RpcProviderInfo {
 export interface RpcDiscoveredModel {
 	id: string;
 	name: string;
+	api: string;
 	reasoning: boolean;
 	/** Accepted input modalities, e.g. `text`, `image`. */
 	input: string[];
@@ -2792,8 +2796,20 @@ export type RpcResponse =
 			success: true;
 			data: { sessionPath: string; sessionId: string };
 	  }
-	| { id?: string; type: "response"; command: "preview_official_archive"; success: true; data: RpcOfficialArchivePreview }
-	| { id?: string; type: "response"; command: "import_official_archive"; success: true; data: RpcOfficialArchiveImportResult }
+	| {
+			id?: string;
+			type: "response";
+			command: "preview_official_archive";
+			success: true;
+			data: RpcOfficialArchivePreview;
+	  }
+	| {
+			id?: string;
+			type: "response";
+			command: "import_official_archive";
+			success: true;
+			data: RpcOfficialArchiveImportResult;
+	  }
 
 	// Slash-command argument completions
 	| {
@@ -3039,6 +3055,7 @@ export type RpcResponse =
 			success: true;
 			data: { terminals: RpcTerminalInfo[] };
 	  }
+	| { id?: string; type: "response"; command: "terminal_shells"; success: true; data: { shells: TerminalShellProfile[] } }
 	| { id?: string; type: "response"; command: "terminal_snapshot"; success: true; data: RpcTerminalSnapshot }
 	| {
 			id?: string;

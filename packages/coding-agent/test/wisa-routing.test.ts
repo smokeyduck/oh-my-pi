@@ -34,6 +34,70 @@ describe("Wisa client-facing API defaults", () => {
 			"openai-completions",
 		]);
 	});
+	test("routes AskWisa media from advertised endpoints and never offers those IDs for chat", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "wisa-media-routing-"));
+		const auth = await AuthStorage.create(":memory:");
+		const rows = [
+			{ id: "gpt-6-sol", context_window: 512_000 },
+			{
+				id: "gpt-image-2.6",
+				mode: "image",
+				chat_completions: false,
+				supported_endpoints: ["/v1/images/generations"],
+			},
+			{
+				id: "grok-voice-tts-1.0",
+				mode: "voice",
+				chat_completions: false,
+				supported_endpoints: ["/v1/audio/speech"],
+			},
+			{
+				id: "grok-imagine-video-1.5",
+				mode: "video",
+				chat_completions: false,
+				supported_endpoints: ["/v1/videos", "/v1/videos/{video_id}", "/v1/videos/{video_id}/content"],
+			},
+			{ id: "next-media", mode: "video", chat_completions: false, supported_endpoints: ["/v1/videos/generations"] },
+		];
+		try {
+			const file = join(dir, "models.json");
+			writeFileSync(
+				file,
+				JSON.stringify({
+					providers: {
+						wisa: {
+							baseUrl: config.baseUrl,
+							api: "openai-completions",
+							auth: "none",
+							discovery: config.discovery,
+							models: [{ id: "gpt-image-2.6", api: "openai-responses" }],
+						},
+					},
+				}),
+			);
+			const registry = new ModelRegistry(auth, file, {
+				fetch: async () => Response.json({ data: rows }),
+				cacheDbPath: join(dir, "cache.db"),
+			});
+			await registry.refreshProvider("wisa", "online");
+			const available = (kind: "chat" | "image" | "tts" | "video") =>
+				registry.getAvailableForProviders(new Set(["wisa"]), kind);
+			expect(available("chat").map(model => [model.id, model.api, model.contextWindow])).toEqual([
+				["gpt-6-sol", "openai-completions", 512_000],
+			]);
+			expect(available("image").map(model => [model.id, model.api])).toEqual([["gpt-image-2.6", "openai-images"]]);
+			expect(available("tts").map(model => [model.id, model.api])).toEqual([
+				["grok-voice-tts-1.0", "openai-speech"],
+			]);
+			expect(available("video").map(model => [model.id, model.api])).toEqual([
+				["grok-imagine-video-1.5", "openrouter-video"],
+			]);
+		} finally {
+			auth.close();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	test("registry accepts absent provider API, preserves explicit model overrides, and refreshes new models", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "wisa-routing-"));
 		const auth = await AuthStorage.create(":memory:");
@@ -71,7 +135,7 @@ describe("Wisa client-facing API defaults", () => {
 			const file = join(dir, "models.json");
 			const cacheDbPath = join(dir, "cache.db");
 			const cached = await discoverModelsByProviderType({ ...config, wisaDefaults: false }, context);
-			expect(writeModelCache("wisa:openai-models-list-context-v7", Date.now(), cached, true, "", cacheDbPath)).toBe(
+			expect(writeModelCache("wisa:openai-models-list-context-v9", Date.now(), cached, true, "", cacheDbPath)).toBe(
 				"written",
 			);
 			for (const api of [undefined, "openai-completions"] as const) {

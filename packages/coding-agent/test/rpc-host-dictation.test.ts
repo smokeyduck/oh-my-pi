@@ -73,10 +73,11 @@ function fakeStream() {
 	};
 }
 
-function harness(values: Record<string, unknown> = {}, isBlocked?: () => string | undefined) {
+function harness(values: Record<string, unknown> = {}, isBlocked?: () => string | undefined, model = STREAMING) {
 	const settings = Settings.isolated({ "stt.enabled": true, ...values });
-	settings.setModelRole("dictation", "local/nemotron-streaming-en-0.6b");
-	const session = { settings, modelRegistry: registry, sessionId: "session-1" } as unknown as AgentSession;
+	settings.setModelRole("dictation", `${model.provider}/${model.id}`);
+	const modelRegistry = { ...registry, getAvailable: () => [model], getAll: () => [model] };
+	const session = { settings, modelRegistry, sessionId: "session-1" } as unknown as AgentSession;
 	const frames: RpcHostDictationFrame[] = [];
 	let progress: ((event: SttProgressEvent) => void) | undefined;
 	const bridge = new RpcHostDictationBridge(session, frame => frames.push(frame), {
@@ -131,6 +132,47 @@ describe("RpcHostDictationBridge", () => {
 		// Audio after the capture ended reaches no stream.
 		bridge.pushAudio(pcm16Base64([1, 2]));
 		expect(stream.pushed).toHaveLength(1);
+	});
+
+	test("uses a local Whisper language override for this capture only", async () => {
+		vi.spyOn(downloader, "isSttModelCached").mockResolvedValue(false);
+		vi.spyOn(downloader, "downloadSttModel").mockResolvedValue();
+		const stream = fakeStream();
+		const { bridge } = harness({}, undefined, getBundledModel("local", "whisper-small"));
+		active = bridge;
+
+		expect(await bridge.start("zh")).toEqual({ state: "recording" });
+		expect(await bridge.start("en")).toEqual({ state: "recording" });
+		expect(stream.startStream).toHaveBeenCalledTimes(1);
+		expect(stream.startStream).toHaveBeenLastCalledWith("whisper-small", expect.objectContaining({ language: "zh" }));
+		stream.finish("");
+		await bridge.stop();
+
+		expect(await bridge.start()).toEqual({ state: "recording" });
+		expect(stream.startStream).toHaveBeenLastCalledWith("whisper-small", expect.objectContaining({ language: "vi" }));
+	});
+
+	test.each([
+		{ model: STREAMING, notice: "only supports English" },
+		{ model: getBundledModel("local", "fluid-speech-pro"), notice: "only auto-detects" },
+	])("does not silently ignore a language override with $model.id", async ({ model, notice }) => {
+		vi.spyOn(downloader, "isSttModelCached").mockResolvedValue(false);
+		const download = vi.spyOn(downloader, "downloadSttModel").mockResolvedValue();
+		const stream = fakeStream();
+		const { bridge, frames } = harness({}, undefined, model);
+		active = bridge;
+
+		expect(await bridge.start("vi")).toEqual({ state: "idle" });
+		expect(frames).toContainEqual({
+			type: "host_dictation_notice",
+			level: "warning",
+			message: expect.stringContaining(notice),
+		});
+		expect(download).not.toHaveBeenCalled();
+		expect(stream.startStream).not.toHaveBeenCalled();
+
+		expect(await bridge.start(model === STREAMING ? "en" : undefined)).toEqual({ state: "recording" });
+		expect(stream.startStream).toHaveBeenLastCalledWith(model.id, expect.anything());
 	});
 
 	test("a spoken submit command trims itself and submits, per stt.submitTrigger", async () => {

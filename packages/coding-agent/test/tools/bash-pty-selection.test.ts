@@ -1,73 +1,79 @@
 import { afterEach, describe, expect, it } from "bun:test";
+import { applyPatchShellInput } from "@oh-my-pi/pi-coding-agent/tools/bash-apply-patch";
 import { canUseInteractiveBashPty } from "@oh-my-pi/pi-coding-agent/tools/bash-pty-selection";
+import { rewriteGitWorktreeAdd } from "@oh-my-pi/pi-coding-agent/tools/bash-worktree-rewrite";
 
 const originalPlatform = process.platform;
 const originalNoPty = Bun.env.PI_NO_PTY;
+const UI = { hasUI: true, ui: { supportsCustom: true } };
 
-function setPlatform(platform: NodeJS.Platform): void {
-	Object.defineProperty(process, "platform", {
-		value: platform,
-		configurable: true,
-		writable: true,
-	});
-}
+afterEach(() => {
+	Object.defineProperty(process, "platform", { value: originalPlatform });
+	if (originalNoPty === undefined) delete Bun.env.PI_NO_PTY;
+	else Bun.env.PI_NO_PTY = originalNoPty;
+});
 
-function restorePlatform(): void {
-	Object.defineProperty(process, "platform", {
-		value: originalPlatform,
-		configurable: true,
-		writable: true,
-	});
-}
-
-function setNoPty(value: string | undefined): void {
-	if (value === undefined) {
-		delete Bun.env.PI_NO_PTY;
-		return;
-	}
-	Bun.env.PI_NO_PTY = value;
-}
-
-function interactiveContext() {
-	return { hasUI: true, ui: { supportsCustom: true } };
-}
-
-describe("bash PTY selection", () => {
-	afterEach(() => {
-		restorePlatform();
-		setNoPty(originalNoPty);
-	});
-
-	it("allows interactive PTY on Windows when requested with UI", () => {
-		setPlatform("win32");
-		setNoPty(undefined);
-
-		expect(canUseInteractiveBashPty(true, interactiveContext())).toBe(true);
-	});
-
-	it("allows interactive PTY on non-Windows when requested with UI and not disabled", () => {
-		setPlatform("linux");
-		setNoPty(undefined);
-
-		expect(canUseInteractiveBashPty(true, interactiveContext())).toBe(true);
-		expect(canUseInteractiveBashPty(false, interactiveContext())).toBe(false);
+it("canUseInteractiveBashPty requires a request and a UI on every platform, and honors PI_NO_PTY", () => {
+	delete Bun.env.PI_NO_PTY;
+	for (const value of ["win32", "linux"]) {
+		Object.defineProperty(process, "platform", { value });
+		expect(canUseInteractiveBashPty(true, UI)).toBe(true);
+		expect(canUseInteractiveBashPty(false, UI)).toBe(false);
 		expect(canUseInteractiveBashPty(true, undefined)).toBe(false);
+	}
+	Bun.env.PI_NO_PTY = "1";
+	expect(canUseInteractiveBashPty(true, UI)).toBe(false);
+});
 
-		setNoPty("1");
-		expect(canUseInteractiveBashPty(true, interactiveContext())).toBe(false);
+it("does not pick an overlay for a UI host that cannot render it", () => {
+	delete Bun.env.PI_NO_PTY;
+	expect(canUseInteractiveBashPty(true, { hasUI: true, ui: {} })).toBe(false);
+});
+
+it("allows a host terminal even under the PI_NO_PTY that rpc-ui sets", () => {
+	Bun.env.PI_NO_PTY = "1";
+	const context = { hasUI: true, ui: { interactiveTerminal: {} } };
+	expect(canUseInteractiveBashPty(true, context)).toBe(true);
+	expect(canUseInteractiveBashPty(false, context)).toBe(false);
+});
+
+describe("applyPatchShellInput", () => {
+	const PATCH = "*** Begin Patch\n*** Update File: a.ts\n@@\n-const a = `$x`;\n+const a = 1;\n*** End Patch";
+
+	it("takes a Codex-style patch literally from a heredoc or a quoted argument", () => {
+		expect(applyPatchShellInput(`apply_patch <<'EOF'\n${PATCH}\nEOF\n`)).toBe(PATCH);
+		expect(applyPatchShellInput(`apply_patch <<EOF\n${PATCH}\nEOF`)).toBe(PATCH);
+		expect(applyPatchShellInput(`apply_patch '${PATCH}'`)).toBe(PATCH);
+		expect(applyPatchShellInput(`apply_patch "${PATCH.replaceAll("`", "\\`").replaceAll("$", "\\$")}"`)).toBe(PATCH);
 	});
 
-	it("does not pick the PTY overlay for a UI host that cannot render it", () => {
-		setNoPty(undefined);
+	it("tells an unparsable apply_patch call (null) from a command that runs something else (undefined)", () => {
+		expect(applyPatchShellInput("apply_patch < fix.patch")).toBeNull();
+		expect(applyPatchShellInput("apply_patcher x")).toBeUndefined();
+		expect(applyPatchShellInput("git apply fix.patch")).toBeUndefined();
+	});
+});
 
-		// RPC and ACP report hasUI but leave supportsCustom unset.
-		expect(canUseInteractiveBashPty(true, { hasUI: true, ui: {} })).toBe(false);
+describe("rewriteGitWorktreeAdd", () => {
+	const OMP = ["bun", "/opt/omp cli.ts"] as const;
+	const CLI = "bun '/opt/omp cli.ts' worktree add";
+
+	it.each([
+		["git worktree add -b feat ../wt origin/main", `${CLI} -b feat -- ../wt origin/main`],
+		["git worktree add 'path with spaces'", `${CLI} -- 'path with spaces'`],
+		["cd x && git -C repo worktree add ../wt && ls", `cd x && ${CLI} -C repo -- ../wt && ls`],
+	])("routes %s through omp with an option terminator, keeping shell structure", (command, rewritten) => {
+		expect(rewriteGitWorktreeAdd(command, OMP)).toBe(rewritten);
 	});
 
-	it("picks an opted-in host terminal even under the PI_NO_PTY that rpc-ui mode sets", () => {
-		setNoPty("1");
-
-		expect(canUseInteractiveBashPty(true, { hasUI: true, ui: { interactiveTerminal: {} } })).toBe(true);
-		expect(canUseInteractiveBashPty(false, { hasUI: true, ui: { interactiveTerminal: {} } })).toBe(false);
+	it.each([
+		"git worktree add --lock ../wt",
+		'git worktree add "$HOME/wt"',
+		"FOO=1 git worktree add ../wt",
+		"git worktree list",
+		"printf x | git worktree add ../wt",
+		"git worktree add ../wt | cat",
+	])("leaves unsupported or unsafe %s unchanged", command => {
+		expect(rewriteGitWorktreeAdd(command, OMP)).toBe(command);
 	});
 });

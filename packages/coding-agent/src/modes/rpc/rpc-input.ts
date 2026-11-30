@@ -1,4 +1,7 @@
-import { readLines } from "@oh-my-pi/pi-utils";
+import { abortableSource, AbortError } from "@oh-my-pi/pi-utils/abortable";
+import { MAX_RPC_REASSEMBLED_BYTES } from "./rpc-frame";
+
+const LF = 0x0a;
 
 /**
  * Claims Bun's singleton stdin reader immediately and exposes a separately readable stream.
@@ -41,26 +44,69 @@ export function claimRpcInput(): ReadableStream<Uint8Array> {
 
 /**
  * Parses newline-delimited RPC input without letting one malformed line stop
- * subsequent protocol frames.
+ * subsequent protocol frames. A record over `maxRecordBytes` is reported once it passes
+ * the cap, and its bytes are skipped through its newline, so the buffer never holds more than the cap.
+ * A record that is not UTF-8 is reported and dropped, never repaired.
  */
 export async function readRpcInputFrames(
 	input: ReadableStream<Uint8Array>,
 	onFrame: (frame: unknown) => void,
 	onParseError: (message: string) => void,
+	maxRecordBytes = MAX_RPC_REASSEMBLED_BYTES,
 	signal?: AbortSignal,
 ): Promise<void> {
-	const decoder = new TextDecoder();
-	for await (const line of readLines(input, signal)) {
-		const text = decoder.decode(line).trim();
-		if (!text) continue;
+	const decoder = new TextDecoder("utf-8", { fatal: true });
+	const parseRecord = (bytes: Uint8Array): void => {
+		let text: string;
+		try {
+			text = decoder.decode(bytes).trim();
+		} catch {
+			onParseError("Failed to parse command: line is not valid UTF-8");
+			return;
+		}
+		if (!text) return;
 		let parsed: unknown;
 		try {
 			parsed = JSON.parse(text);
 		} catch (error: unknown) {
 			const message = error instanceof Error ? error.message : String(error);
 			onParseError(`Failed to parse command: ${message}`);
-			continue;
+			return;
 		}
 		onFrame(parsed);
+	};
+
+	// The chunks of the record being read. readLines would buffer an unterminated line without bound.
+	let record: Uint8Array[] = [];
+	let recordBytes = 0;
+	let overflowed = false;
+	try {
+		for await (const chunk of abortableSource(input, signal)) {
+			let start = 0;
+			for (;;) {
+				const newline = chunk.indexOf(LF, start);
+				const end = newline === -1 ? chunk.length : newline;
+				if (!overflowed) {
+					recordBytes += end - start;
+					if (recordBytes > maxRecordBytes) {
+						overflowed = true;
+						record = [];
+						onParseError(`Failed to parse command: line is over the ${maxRecordBytes}-byte cap`);
+					} else if (end > start) {
+						record.push(chunk.subarray(start, end));
+					}
+				}
+				if (newline === -1) break;
+				// A record that arrived in one chunk decodes from that chunk's view; only a split record is copied.
+				if (!overflowed) parseRecord(record.length === 1 ? record[0]! : Buffer.concat(record));
+				record = [];
+				recordBytes = 0;
+				overflowed = false;
+				start = newline + 1;
+			}
+		}
+		if (!overflowed) parseRecord(record.length === 1 ? record[0]! : Buffer.concat(record));
+	} catch (error) {
+		if (!(signal?.aborted && error instanceof AbortError)) throw error;
 	}
 }

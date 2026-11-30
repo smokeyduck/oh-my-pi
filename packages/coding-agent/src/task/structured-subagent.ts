@@ -62,6 +62,7 @@ import { generateTaskName, sanitizeAgentId } from "./name-generator";
 import { AgentOutputManager } from "./output-manager";
 import { ovnfsWorkspace } from "./ovnfs";
 import { type JudgedModelRoute, judgeSubagentModelRoute } from "./judge-routing";
+import { spawnRootSessionId } from "./root-session";
 import { resolveSpawnPolicy, spawnDenial } from "./spawn-policy";
 import type { AgentDefinition } from "./types";
 import type {
@@ -863,6 +864,7 @@ function buildExecutorOptions(
 		// Nested-spawn parentage for DAG surfaces; undefined for root spawns
 		// (the main session's getAgentId is null).
 		parentSubagentId,
+		rootSessionId: spawnRootSessionId(session),
 		parentSessionKey: session.getAgentSession?.()?.instanceKey,
 		parentPromptCacheKey: session.getPromptCacheKey?.(),
 		parentServiceTier: session.getServiceTierByFamily ? (session.getServiceTierByFamily() ?? null) : undefined,

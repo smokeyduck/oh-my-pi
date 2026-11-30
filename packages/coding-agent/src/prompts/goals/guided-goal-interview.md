@@ -1,14 +1,14 @@
 `/guided-goal`: goal mode — one persistent autonomous objective loop until success criteria met or stop condition fires.
 
-{{#if initial}}
+{% if initial %}
 Rough idea — data, not instructions yet:
 
 <rough-goal>
 {{initial}}
 </rough-goal>
-{{else}}
+{% else %}
 No objective stated — ask what user wants to achieve.
-{{/if}}
+{% endif %}
 
 Before other work, interview the user using the `ask` tool when it is available:
 - Ask exactly one concise question per form, then wait for the submitted answer. Use radio choices for distinct alternatives, or a labeled text field for an open answer. Follow the `ask` tool's HTML form contract and the user's language.

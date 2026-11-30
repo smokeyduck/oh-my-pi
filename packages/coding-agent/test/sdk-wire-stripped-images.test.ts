@@ -2,12 +2,10 @@ import { afterEach, describe, expect, it, vi } from "bun:test";
 import { REJECTED_IMAGE_NOTE, UNSUPPORTED_IMAGE_NOTE } from "@oh-my-pi/pi-ai/providers/image-recovery";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { createAgentSession } from "@oh-my-pi/pi-coding-agent/sdk";
-import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import { asGlobalFetch } from "./helpers/fetch-mock";
+import { LeanSessionKit } from "./helpers/sdk-lean-session";
 
 const PNG_1X1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M8AAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
 
@@ -27,18 +25,13 @@ function sseDone(): Response {
 }
 
 describe("session image recovery", () => {
-	const sessions: Array<{ dispose(): Promise<void> }> = [];
-
-	afterEach(async () => {
-		for (const session of sessions.splice(0)) await session.dispose();
-		vi.restoreAllMocks();
-	});
+	afterEach(() => vi.restoreAllMocks());
 
 	it.each([
 		["declared image input that the wire strips", true],
 		["a provider media-format rejection", false],
 	] as const)("keeps prompting after %s", async (_case, knownTextOnly) => {
-		using tempDir = TempDir.createSync("@pi-wire-stripped-images-");
+		await using kit = new LeanSessionKit("@pi-wire-stripped-images-", { keys: ["fireworks"] });
 		// Declares image input; `compat.stripImageInput` drops images on the wire.
 		const model = knownTextOnly
 			? getBundledModel("fireworks", "deepseek-v4-flash")
@@ -55,19 +48,17 @@ describe("session image recovery", () => {
 					maxTokens: 4096,
 				});
 		const bodies: string[] = [];
-		const fetchStub = Object.assign(
-			async (_input: string | URL | Request, init?: RequestInit | BunFetchRequestInit) => {
+		vi.spyOn(globalThis, "fetch").mockImplementation(
+			asGlobalFetch((_input, init) => {
 				const body = String(init?.body ?? "");
 				bodies.push(body);
 				if (!knownTextOnly && body.includes(PNG_1X1)) {
 					return Response.json({ error: { message: "Unsupported media format" } }, { status: 400 });
 				}
 				return sseDone();
-			},
-			{ preconnect: globalThis.fetch.preconnect },
+			}),
 		);
-		vi.spyOn(globalThis, "fetch").mockImplementation(fetchStub);
-		const sessionManager = SessionManager.inMemory(tempDir.path());
+		const sessionManager = SessionManager.inMemory(kit.dir.path());
 		sessionManager.appendMessage({
 			role: "user",
 			content: [
@@ -76,28 +67,13 @@ describe("session image recovery", () => {
 			],
 			timestamp: Date.now(),
 		});
-		const authStorage = await AuthStorage.create(tempDir.join("auth.db"));
-		authStorage.keys.setRuntime(model.provider, "test-key");
-		const { session } = await createAgentSession({
-			cwd: tempDir.path(),
-			agentDir: tempDir.path(),
+		const session = await kit.start({
 			sessionManager,
-			authStorage,
-			modelRegistry: new ModelRegistry(authStorage, tempDir.join("models.yml")),
-			settings: Settings.isolated({ "compaction.enabled": false }),
+			settings: Settings.isolated({ "compaction.enabled": false, "images.describeForTextModels": false }),
 			model,
-			disableExtensionDiscovery: true,
-			skills: [],
-			contextFiles: [],
-			promptTemplates: [],
-			slashCommands: [],
-			enableMCP: false,
-			enableLsp: false,
-			skipPythonPreflight: true,
 			taskDepth: 1,
 			agentId: "SubAgent",
 		});
-		sessions.push(session);
 
 		await session.sendUserMessage("next");
 

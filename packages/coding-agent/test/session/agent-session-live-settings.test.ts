@@ -1,103 +1,69 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
+import { expect, it } from "bun:test";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { type CreateAgentSessionOptions, createAgentSession, discoverAuthStorage } from "@oh-my-pi/pi-coding-agent/sdk";
-import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { removeSyncWithRetries, Snowflake } from "@oh-my-pi/pi-utils";
-
-import {
-	cfgIncludeWorkspaceTree,
-	cfgOmitThinking,
-	cfgPersonality,
-	cfgTemperature,
-	cfgTierOpenai,
-	cfgTopP,
-} from "@oh-my-pi/pi-coding-agent/session/settings";
 import { cfgTtsrEnabled } from "@oh-my-pi/pi-coding-agent/export/ttsr-settings";
+import { cfgInterruptMode, cfgSteeringMode } from "@oh-my-pi/pi-coding-agent/modes/settings";
+import { createAgentSession, discoverAuthStorage } from "@oh-my-pi/pi-coding-agent/sdk";
+import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import {
 	cfgCompactionEnabled,
 	cfgCompactionMethodOrder,
 	cfgCompactionThresholdPercent,
 	cfgToolsFormat,
 } from "@oh-my-pi/pi-coding-agent/session/context-settings";
-import { cfgInterruptMode } from "@oh-my-pi/pi-coding-agent/modes/settings";
-import { cfgSteeringMode } from "@oh-my-pi/pi-coding-agent/modes/settings";
+import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import * as cfg from "@oh-my-pi/pi-coding-agent/session/settings";
+import { TempDir } from "@oh-my-pi/pi-utils";
+import { bareSessionOptions } from "../helpers/session-dirs-3";
 
-describe("AgentSession live settings", () => {
-	const tempDirs: string[] = [];
-	let modelRegistry!: ModelRegistry;
-	let authDir: string;
-	let session: AgentSession | undefined;
+const TREE_MARKER = "live-settings-tree-marker/";
 
-	beforeAll(async () => {
-		authDir = path.join(os.tmpdir(), `pi-live-settings-auth-${Snowflake.next()}`);
-		fs.mkdirSync(authDir, { recursive: true });
-		modelRegistry = new ModelRegistry(await discoverAuthStorage(authDir));
+it("applies code-driven settings to the running agent and rebuilds the prompt once per batch", async () => {
+	using dir = TempDir.createSync("@pi-live-settings-");
+	const modelRegistry = new ModelRegistry(await discoverAuthStorage(dir.path()));
+	const settings = Settings.isolated();
+	let builds = 0;
+	const { session: live } = await createAgentSession({
+		cwd: dir.path(),
+		agentDir: dir.path(),
+		modelRegistry,
+		sessionManager: SessionManager.inMemory(),
+		settings,
+		model: getBundledModel("openai", "gpt-4o-mini"),
+		disableExtensionDiscovery: true,
+		skills: [],
+		contextFiles: [],
+		promptTemplates: [],
+		slashCommands: [],
+		enableMCP: false,
+		enableLsp: false,
+		rules: [],
+		workspaceTree: {
+			rootPath: dir.path(),
+			rendered: TREE_MARKER,
+			truncated: false,
+			totalLines: 1,
+			agentsMdFiles: [],
+		},
+		systemPrompt: defaultPrompt => {
+			builds++;
+			return defaultPrompt;
+		},
 	});
-
-	afterEach(async () => {
-		await session?.dispose();
-		session = undefined;
-		for (const dir of tempDirs.splice(0)) removeSyncWithRetries(dir);
-	});
-
-	afterAll(() => {
-		// The discovered auth DB lives in authDir; Windows cannot delete it while open.
-		modelRegistry.authStorage.close();
-		removeSyncWithRetries(authDir);
-	});
-
-	const start = async (
-		settings: Settings,
-		extra?: Pick<CreateAgentSessionOptions, "systemPrompt" | "sessionManager">,
-	): Promise<AgentSession> => {
-		const cwd = extra?.sessionManager?.getCwd() ?? fs.mkdtempSync(path.join(os.tmpdir(), "pi-live-settings-"));
-		if (!extra?.sessionManager) tempDirs.push(cwd);
-		const created = await createAgentSession({
-			cwd,
-			agentDir: cwd,
-			modelRegistry,
-			sessionManager: SessionManager.inMemory(),
-			settings,
-			model: getBundledModel("openai", "gpt-4o-mini"),
-			disableExtensionDiscovery: true,
-			skills: [],
-			contextFiles: [],
-			promptTemplates: [],
-			slashCommands: [],
-			enableMCP: false,
-			enableLsp: false,
-			rules: [],
-			workspaceTree: {
-				rootPath: cwd,
-				rendered: "live-settings-tree-marker/",
-				truncated: false,
-				totalLines: 1,
-				agentsMdFiles: [],
-			},
-			...extra,
-		});
-		session = created.session;
-		return created.session;
+	// Watches apply on the next microtask; prompt rebuilds then serialize on the tool-registry mutation queue.
+	const drain = async () => {
+		await Promise.resolve();
+		await live.runToolRegistryMutation(async () => {});
 	};
-
-	it("applies settings changed through code to the running agent without a UI", async () => {
-		const settings = Settings.isolated();
-		const live = await start(settings);
-
-		cfgTemperature.set(settings, 0.2);
-		cfgTopP.set(settings, -1);
+	try {
+		cfg.cfgTemperature.set(settings, 0.2);
+		cfg.cfgTopP.set(settings, -1);
 		cfgSteeringMode.set(settings, "all");
 		cfgInterruptMode.set(settings, "wait");
-		cfgOmitThinking.set(settings, true);
-		cfgTierOpenai.set(settings, "priority");
+		cfg.cfgOmitThinking.set(settings, true);
+		cfg.cfgTierOpenai.set(settings, "priority");
 		await Promise.resolve();
-
 		expect(live.agent.temperature).toBe(0.2);
 		expect(live.agent.topP).toBeUndefined();
 		expect(live.steeringMode).toBe("all");
@@ -107,65 +73,56 @@ describe("AgentSession live settings", () => {
 		// Exactly one transcript entry: the watch applies the tier once.
 		const tierEntries = live.sessionManager.getBranch().filter(entry => entry.type === "service_tier_change");
 		expect(tierEntries).toHaveLength(1);
-	});
 
-	it("rebuilds the system prompt when prompt-affecting settings change", async () => {
-		const settings = Settings.isolated();
-		const live = await start(settings);
-		expect(live.systemPrompt.join("\n")).not.toContain("live-settings-tree-marker/");
-
-		cfgIncludeWorkspaceTree.set(settings, true);
-		// The watch queues its rebuild on the next microtask; an explicit refresh
-		// serializes behind it on the tool-registry mutation queue.
-		await Promise.resolve();
-		await live.refreshBaseSystemPrompt();
-		expect(live.systemPrompt.join("\n")).toContain("live-settings-tree-marker/");
-
-		const beforePersonality = live.systemPrompt.join("\n");
-		cfgPersonality.set(settings, "none");
-		await Promise.resolve();
-		await live.refreshBaseSystemPrompt();
-		expect(live.systemPrompt.join("\n")).not.toBe(beforePersonality);
-	});
-
-	it("rebuilds the system prompt once for a bulk change across several prompt inputs", async () => {
-		const settings = Settings.isolated();
-		let builds = 0;
-		const live = await start(settings, {
-			systemPrompt: defaultPrompt => {
-				builds++;
-				return defaultPrompt;
-			},
-		});
-		// Let startup-queued rebuilds drain before counting.
-		await live.runToolRegistryMutation(async () => {});
-		const before = live.systemPrompt.join("\n");
+		await drain();
+		const initial = live.systemPrompt.join("\n");
+		expect(initial).not.toContain(TREE_MARKER);
 		builds = 0;
+		cfg.cfgPersonality.set(settings, "none");
+		await drain();
+		expect(builds).toBe(1);
+		const afterPersonality = live.systemPrompt.join("\n");
+		expect(afterPersonality).not.toBe(initial);
 
-		cfgPersonality.set(settings, "none");
-		cfgIncludeWorkspaceTree.set(settings, true);
+		cfg.cfgIncludeWorkspaceTree.set(settings, true);
 		cfgTtsrEnabled.set(settings, false);
 		cfgToolsFormat.set(settings, "glm");
-		await Promise.resolve();
-		await live.runToolRegistryMutation(async () => {});
+		await drain();
+		expect(builds).toBe(2);
+		expect(live.systemPrompt.join("\n")).not.toBe(afterPersonality);
+		expect(live.systemPrompt.join("\n")).toContain(TREE_MARKER);
+	} finally {
+		await live.dispose();
+		// The discovered auth DB lives in dir; Windows cannot delete it while open.
+		modelRegistry.authStorage.close();
+	}
+});
 
-		expect(builds).toBe(1);
-		expect(live.systemPrompt.join("\n")).not.toBe(before);
-		expect(live.systemPrompt.join("\n")).toContain("live-settings-tree-marker/");
-	});
-
-	it("restores compaction preferences only in the transcript that owns them", async () => {
-		const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-session-compaction-"));
-		tempDirs.push(cwd);
-		const dir = path.join(cwd, "sessions");
-		const manager = SessionManager.create(cwd, dir);
-		const settings = Settings.isolated();
-		cfgCompactionThresholdPercent.set(settings, 20);
-		const normalOrder = cfgCompactionMethodOrder.get(settings);
-		const live = await start(settings, { sessionManager: manager });
-		const first = live.sessionId;
-		const file = live.sessionFile!;
-		live.setSessionCompactionSettings(first, {
+it("restores compaction preferences only in the transcript that owns them", async () => {
+	using dir = TempDir.createSync("pi-session-compaction-");
+	const cwd = dir.path();
+	const modelRegistry = new ModelRegistry(await discoverAuthStorage(cwd));
+	const start = async (settings: Settings, sessionManager: SessionManager) => {
+		const { session } = await createAgentSession({
+			...bareSessionOptions(cwd),
+			settings,
+			sessionManager,
+			modelRegistry,
+			model: getBundledModel("openai", "gpt-4o-mini"),
+		});
+		return session;
+	};
+	const manager = SessionManager.create(cwd, cwd);
+	const settings = Settings.isolated();
+	cfgCompactionThresholdPercent.set(settings, 20);
+	const normalOrder = cfgCompactionMethodOrder.get(settings);
+	let live: AgentSession | undefined;
+	try {
+		const current = await start(settings, manager);
+		live = current;
+		const first = current.sessionId;
+		const file = current.sessionFile!;
+		current.setSessionCompactionSettings(first, {
 			"compaction.thresholdPercent": -1,
 			"compaction.methodOrder": ["shake", "soft"],
 			"compaction.enabled": false,
@@ -174,19 +131,25 @@ describe("AgentSession live settings", () => {
 		expect(settings.getProvenanceDetails(cfgCompactionThresholdPercent).globalValue).toBe(20);
 		await manager.ensureOnDisk();
 
-		expect(await live.newSession()).toBe(true);
+		expect(await current.newSession()).toBe(true);
 		expect(cfgCompactionThresholdPercent.get(settings)).toBe(20);
 		expect(cfgCompactionMethodOrder.get(settings)).toEqual(normalOrder);
-		expect(() => live.setSessionCompactionSettings(first, { "compaction.thresholdPercent": 80 })).toThrow();
-		expect(await live.switchSession(file, { keepModel: true })).toBe(true);
+		expect(() => current.setSessionCompactionSettings(first, { "compaction.thresholdPercent": 80 })).toThrow();
+		expect(await current.switchSession(file, { keepModel: true })).toBe(true);
 		expect(cfgCompactionThresholdPercent.get(settings)).toBe(-1);
 
-		await live.dispose();
-		session = undefined;
+		await current.dispose();
+		live = undefined;
 		const reopenedSettings = Settings.isolated();
-		await start(reopenedSettings, { sessionManager: await SessionManager.open(file, dir) });
+		live = await start(reopenedSettings, await SessionManager.open(file, cwd));
 		expect(cfgCompactionThresholdPercent.get(reopenedSettings)).toBe(-1);
 		expect(cfgCompactionMethodOrder.get(reopenedSettings)).toEqual(["shake", "soft"]);
 		expect(cfgCompactionEnabled.get(reopenedSettings)).toBe(false);
-	});
+	} finally {
+		try {
+			await live?.dispose();
+		} finally {
+			modelRegistry.authStorage.close();
+		}
+	}
 });

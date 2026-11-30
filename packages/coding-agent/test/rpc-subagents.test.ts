@@ -3,7 +3,6 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { ImageContent } from "@oh-my-pi/pi-ai";
-import { RpcClient } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-client";
 import {
 	handleRpcSessionChange,
 	type RpcSessionChangeCommand,
@@ -11,7 +10,7 @@ import {
 	type RpcSessionChangeSession,
 } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-mode";
 import { RpcSubagentRegistry, readRpcSubagentTranscript } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-subagents";
-import type { RpcSubagentFrame } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-types";
+import type { RpcSubagentFrame, RpcSubagentSubscriptionLevel } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-types";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import type { AgentProgress } from "@oh-my-pi/pi-coding-agent/task/task-details";
 import {
@@ -24,13 +23,15 @@ import {
 } from "@oh-my-pi/pi-coding-agent/task";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import { removeSyncWithRetries } from "@oh-my-pi/pi-utils";
+import { startFakeRpcServer } from "./helpers/ucodingagen23";
 
+const SESSION_FILE = "/tmp/subagent.jsonl";
 const tempPaths: string[] = [];
+const registries: RpcSubagentRegistry[] = [];
 
 afterEach(() => {
-	for (const tempPath of tempPaths.splice(0)) {
-		removeSyncWithRetries(tempPath);
-	}
+	for (const registry of registries.splice(0)) registry.dispose();
+	for (const tempPath of tempPaths.splice(0)) removeSyncWithRetries(tempPath);
 });
 
 function createProgress(overrides: Partial<AgentProgress> = {}): AgentProgress {
@@ -98,81 +99,71 @@ function createSessionChangeSession(options: SessionChangeStubOptions): RpcSessi
 	};
 }
 
-describe("RPC subagent registry", () => {
-	test("defaults subagent frame emission to off while tracking snapshots", () => {
-		const frames: RpcSubagentFrame[] = [];
-		const eventBus = new EventBus();
-		const registry = new RpcSubagentRegistry(eventBus, frame => frames.push(frame));
-		const lifecycle: SubagentLifecyclePayload = {
+function tracked(level?: RpcSubagentSubscriptionLevel) {
+	const frames: RpcSubagentFrame[] = [];
+	const bus = new EventBus();
+	const registry = new RpcSubagentRegistry(bus, frame => frames.push(frame));
+	registries.push(registry);
+	if (level) registry.setSubscriptionLevel(level);
+	const lifecycle = (overrides: Partial<SubagentLifecyclePayload> = {}) =>
+		bus.emit(TASK_SUBAGENT_LIFECYCLE_CHANNEL, {
 			id: "SubagentA",
 			index: 0,
 			agent: "task",
 			agentSource: "bundled",
-			description: "Worker",
 			status: "started",
-			sessionFile: "/tmp/subagent.jsonl",
-			parentToolCallId: "toolu_parent",
-		};
-		const progressPayload: SubagentProgressPayload = {
+			sessionFile: SESSION_FILE,
+			...overrides,
+		} satisfies SubagentLifecyclePayload);
+	const progress = () =>
+		bus.emit(TASK_SUBAGENT_PROGRESS_CHANNEL, {
 			index: 0,
 			agent: "task",
 			agentSource: "bundled",
 			task: "Do work",
 			assignment: "Implement work",
 			parentToolCallId: "toolu_parent",
-			sessionFile: "/tmp/subagent.jsonl",
-			progress: createProgress(),
-		};
-		const eventPayload: SubagentEventPayload = {
-			id: "SubagentA",
-			event: { type: "agent_start" },
-		};
+			sessionFile: SESSION_FILE,
+			progress: {
+				index: 0,
+				id: "SubagentA",
+				agent: "task",
+				agentSource: "bundled",
+				status: "running",
+				task: "Do work",
+				assignment: "Implement work",
+				description: "Worker",
+				recentTools: [],
+				recentOutput: [],
+				toolCount: 0,
+				requests: 0,
+				tokens: 0,
+				cost: 0,
+				durationMs: 0,
+			},
+		} satisfies SubagentProgressPayload);
+	const event = (id = "SubagentA") =>
+		bus.emit(TASK_SUBAGENT_EVENT_CHANNEL, { id, event: { type: "agent_start" } } satisfies SubagentEventPayload);
+	return { frames, bus, registry, lifecycle, progress, event };
+}
 
+describe("RPC subagent registry", () => {
+	test("defaults subagent frame emission to off while tracking snapshots", () => {
+		const { frames, registry, lifecycle, progress, event } = tracked();
 		expect(registry.getSubscriptionLevel()).toBe("off");
-		eventBus.emit(TASK_SUBAGENT_LIFECYCLE_CHANNEL, lifecycle);
-		eventBus.emit(TASK_SUBAGENT_PROGRESS_CHANNEL, progressPayload);
-		eventBus.emit(TASK_SUBAGENT_EVENT_CHANNEL, eventPayload);
-
+		lifecycle({ parentToolCallId: "toolu_parent" });
+		progress();
+		event();
 		expect(frames).toHaveLength(0);
 		expect(registry.getSubagents()).toMatchObject([
-			{
-				id: "SubagentA",
-				status: "running",
-				sessionFile: "/tmp/subagent.jsonl",
-			},
+			{ id: "SubagentA", status: "running", sessionFile: SESSION_FILE },
 		]);
-		registry.dispose();
 	});
 
 	test("emits progress frames after explicit progress subscription and snapshots tracked subagents", () => {
-		const frames: RpcSubagentFrame[] = [];
-		const eventBus = new EventBus();
-		const registry = new RpcSubagentRegistry(eventBus, frame => frames.push(frame));
-		registry.setSubscriptionLevel("progress");
-		const lifecycle: SubagentLifecyclePayload = {
-			id: "SubagentA",
-			index: 0,
-			agent: "task",
-			agentSource: "bundled",
-			description: "Worker",
-			status: "started",
-			sessionFile: "/tmp/subagent.jsonl",
-			parentToolCallId: "toolu_parent",
-		};
-		const progressPayload: SubagentProgressPayload = {
-			index: 0,
-			agent: "task",
-			agentSource: "bundled",
-			task: "Do work",
-			assignment: "Implement work",
-			parentToolCallId: "toolu_parent",
-			sessionFile: "/tmp/subagent.jsonl",
-			progress: createProgress(),
-		};
-
-		eventBus.emit(TASK_SUBAGENT_LIFECYCLE_CHANNEL, lifecycle);
-		eventBus.emit(TASK_SUBAGENT_PROGRESS_CHANNEL, progressPayload);
-
+		const { frames, registry, lifecycle, progress } = tracked("progress");
+		lifecycle({ parentToolCallId: "toolu_parent" });
+		progress();
 		expect(frames.map(frame => frame.type)).toEqual(["subagent_lifecycle", "subagent_progress"]);
 		expect(registry.getSubagents()).toMatchObject([
 			{
@@ -180,12 +171,10 @@ describe("RPC subagent registry", () => {
 				status: "running",
 				task: "Do work",
 				assignment: "Implement work",
-				sessionFile: "/tmp/subagent.jsonl",
+				sessionFile: SESSION_FILE,
 				parentToolCallId: "toolu_parent",
 			},
 		]);
-
-		registry.dispose();
 	});
 
 	test("clears stale snapshots when the active RPC session changes", () => {
@@ -540,70 +529,81 @@ describe("RPC subagent registry", () => {
 		}
 	});
 
-	test("gates raw subagent events behind the events subscription level", () => {
-		const frames: RpcSubagentFrame[] = [];
-		const eventBus = new EventBus();
-		const registry = new RpcSubagentRegistry(eventBus, frame => frames.push(frame));
-		const eventPayload: SubagentEventPayload = {
-			id: "SubagentA",
-			event: { type: "agent_start" },
-		};
-
-		eventBus.emit(TASK_SUBAGENT_EVENT_CHANNEL, eventPayload);
-		expect(frames).toHaveLength(0);
-
-		registry.setSubscriptionLevel("events");
-		eventBus.emit(TASK_SUBAGENT_EVENT_CHANNEL, eventPayload);
-
-		expect(frames).toHaveLength(1);
+	test("gates raw subagent events behind the events subscription level, and stops after dispose", () => {
+		const { frames, registry, event } = tracked();
+		const counts: number[] = [];
+		for (const level of ["off", "events", "progress", "events"] as const) {
+			registry.setSubscriptionLevel(level);
+			event();
+			counts.push(frames.length);
+		}
+		expect(counts).toEqual([0, 1, 1, 2]);
 		expect(frames[0]).toEqual({
 			type: "subagent_event",
-			payload: eventPayload,
+			payload: { id: "SubagentA", event: { type: "agent_start" } },
 		});
-		registry.setSubscriptionLevel("progress");
-		eventBus.emit(TASK_SUBAGENT_EVENT_CHANNEL, eventPayload);
-		expect(frames).toHaveLength(1);
-		registry.setSubscriptionLevel("events");
-		eventBus.emit(TASK_SUBAGENT_EVENT_CHANNEL, eventPayload);
-		expect(frames).toHaveLength(2);
 		registry.dispose();
 		registry.setSubscriptionLevel("events");
-		eventBus.emit(TASK_SUBAGENT_EVENT_CHANNEL, eventPayload);
+		event();
 		expect(frames).toHaveLength(2);
+	});
+
+	test("forwards nested subagent frames published on the shared observability bus", () => {
+		const { frames, lifecycle, event } = tracked("events");
+		lifecycle({ id: "Kid", index: 1, parentToolCallId: "call-1", sessionFile: undefined });
+		lifecycle({ id: "Kid.Grandkid", index: 2, parentToolCallId: "call-2", sessionFile: undefined });
+		event("Kid.Grandkid");
+		expect(frames.map(frame => [frame.type, "id" in frame.payload ? frame.payload.id : undefined])).toEqual([
+			["subagent_lifecycle", "Kid"],
+			["subagent_lifecycle", "Kid.Grandkid"],
+			["subagent_event", "Kid.Grandkid"],
+		]);
+	});
+
+	test("scopes observability to each root session — another tree's bus stays invisible", () => {
+		const a = tracked("events");
+		const b = tracked("events");
+		b.lifecycle({ id: "Kid", index: 1 });
+		expect(a.frames).toEqual([]);
+		expect(b.frames).toHaveLength(1);
 	});
 });
 
 describe("readRpcSubagentTranscript", () => {
-	test("returns complete JSONL entries and byte cursor", async () => {
+	const tempDir = () => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-rpc-subagent-transcript-"));
 		tempPaths.push(dir);
+		return dir;
+	};
+
+	test("returns complete JSONL entries and byte cursor", async () => {
+		const dir = tempDir();
 		const sessionFile = path.join(dir, "session.jsonl");
-		const headerLine = `${JSON.stringify({ type: "session", id: "s1", timestamp: "2026-06-09T00:00:00.000Z", cwd: dir })}\n`;
-		const messageLine = `${JSON.stringify({
-			type: "message",
-			id: "m1",
-			parentId: null,
-			timestamp: "2026-06-09T00:00:00.000Z",
-			message: { role: "user", content: [{ type: "text", text: "hello" }] },
-		})}\n`;
-		await Bun.write(sessionFile, `${headerLine}${messageLine}{"type":"message"`);
+		const timestamp = "2026-06-09T00:00:00.000Z";
+		const complete = [
+			{ type: "session", id: "s1", timestamp, cwd: dir },
+			{
+				type: "message",
+				id: "m1",
+				parentId: null,
+				timestamp,
+				message: { role: "user", content: [{ type: "text", text: "hello" }] },
+			},
+		]
+			.map(entry => `${JSON.stringify(entry)}\n`)
+			.join("");
+		await Bun.write(sessionFile, `${complete}{"type":"message"`);
 
 		const result = await readRpcSubagentTranscript(sessionFile);
-
 		expect(result.entries).toHaveLength(2);
 		expect(result.messages).toHaveLength(1);
-		expect(result.nextByte).toBe(Buffer.byteLength(`${headerLine}${messageLine}`, "utf8"));
+		expect(result.nextByte).toBe(Buffer.byteLength(complete, "utf8"));
 		expect(result.reset).toBe(false);
 	});
 
 	test("returns empty cursor result for missing transcript files", async () => {
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-rpc-subagent-transcript-missing-"));
-		tempPaths.push(dir);
-		const sessionFile = path.join(dir, "missing.jsonl");
-
-		const result = await readRpcSubagentTranscript(sessionFile, 42);
-
-		expect(result).toEqual({
+		const sessionFile = path.join(tempDir(), "missing.jsonl");
+		expect(await readRpcSubagentTranscript(sessionFile, 42)).toEqual({
 			sessionFile,
 			fromByte: 42,
 			nextByte: 42,
@@ -616,142 +616,60 @@ describe("readRpcSubagentTranscript", () => {
 
 describe("RpcClient subagent frames", () => {
 	test("dispatches subagent frames and session-specific events", async () => {
-		const scriptPath = path.join(os.tmpdir(), `omp-rpc-subagent-client-${Date.now()}.js`);
-		tempPaths.push(scriptPath);
-		await Bun.write(
-			scriptPath,
-			`
-let buffer = "";
-function write(frame) {
-	process.stdout.write(JSON.stringify(frame) + "\\n");
-}
-const progress = {
-	index: 0,
-	id: "SubagentA",
-	agent: "task",
-	agentSource: "bundled",
-	status: "running",
-	task: "Do work",
-	assignment: "Implement work",
-	recentTools: [],
-	recentOutput: [],
-	toolCount: 0,
-	tokens: 0,
-	cost: 0,
-	durationMs: 0
-};
-write({ type: "ready" });
-process.stdin.on("data", chunk => {
-	buffer += chunk.toString("utf8");
-	let index = buffer.indexOf("\\n");
-	while (index !== -1) {
-		const line = buffer.slice(0, index).trim();
-		buffer = buffer.slice(index + 1);
-		if (line) handle(JSON.parse(line));
-		index = buffer.indexOf("\\n");
-	}
-});
-function handle(frame) {
-	if (frame.type === "set_subagent_subscription") {
-		write({ id: frame.id, type: "response", command: "set_subagent_subscription", success: true, data: { level: frame.level } });
-		return;
-	}
-	if (frame.type === "get_subagents") {
-		write({ id: frame.id, type: "response", command: "get_subagents", success: true, data: { subagents: [{ id: "SubagentA", index: 0, agent: "task", agentSource: "bundled", status: "running", lastUpdate: 1 }] } });
-		return;
-	}
+		const subagent = { id: "SubagentA", index: 0, agent: "task", agentSource: "bundled" };
+		const progress = {
+			...subagent,
+			status: "running",
+			task: "Do work",
+			assignment: "Implement work",
+			recentTools: [],
+			recentOutput: [],
+			toolCount: 0,
+			tokens: 0,
+			cost: 0,
+			durationMs: 0,
+		};
+		const { client, stop } = await startFakeRpcServer(
+			() => `
+	const subagent = ${JSON.stringify(subagent)};
+	if (frame.type === "set_subagent_subscription") respond(frame, { level: frame.level });
+	if (frame.type === "get_subagents") respond(frame, { subagents: [{ ...subagent, status: "running", lastUpdate: 1 }] });
 	if (frame.type === "get_subagent_messages") {
-		write({ id: frame.id, type: "response", command: "get_subagent_messages", success: true, data: { sessionFile: frame.sessionFile || "/tmp/subagent.jsonl", fromByte: frame.fromByte || 0, nextByte: 0, reset: false, entries: [], messages: [] } });
-		return;
+		respond(frame, { sessionFile: frame.sessionFile || ${JSON.stringify(SESSION_FILE)}, fromByte: frame.fromByte || 0, nextByte: 0, reset: false, entries: [], messages: [] });
 	}
 	if (frame.type === "prompt") {
-		write({ id: frame.id, type: "response", command: "prompt", success: true });
+		respond(frame);
 		write({ type: "notice", level: "info", message: "subagent test" });
-		write({ type: "subagent_lifecycle", payload: { id: "SubagentA", index: 0, agent: "task", agentSource: "bundled", status: "started", sessionFile: "/tmp/subagent.jsonl" } });
-		write({ type: "subagent_progress", payload: { index: 0, agent: "task", agentSource: "bundled", task: "Do work", assignment: "Implement work", sessionFile: "/tmp/subagent.jsonl", progress } });
+		write({ type: "subagent_lifecycle", payload: { ...subagent, status: "started", sessionFile: ${JSON.stringify(SESSION_FILE)} } });
+		write({ type: "subagent_progress", payload: { index: 0, agent: "task", agentSource: "bundled", task: "Do work", assignment: "Implement work", sessionFile: ${JSON.stringify(SESSION_FILE)}, progress: ${JSON.stringify(progress)} } });
 		write({ type: "subagent_event", payload: { id: "SubagentA", event: { type: "agent_start" } } });
 		write({ type: "agent_end", messages: [] });
 		write({ type: "prompt_result", id: frame.id, agentInvoked: true, status: "completed" });
-	}
-}
-`,
+	}`,
 		);
+		try {
+			const lifecycleIds: string[] = [];
+			const progressTasks: string[] = [];
+			const rawEventTypes: string[] = [];
+			const sessionEventTypes: string[] = [];
+			client.onSubagentLifecycle(payload => lifecycleIds.push(payload.id));
+			client.onSubagentProgress(payload => progressTasks.push(payload.task));
+			client.onSubagentEvent(payload => rawEventTypes.push(payload.event.type));
+			client.onSessionEvent(event => sessionEventTypes.push(event.type));
 
-		using client = new RpcClient({ command: [process.execPath, scriptPath] });
-		const lifecycleIds: string[] = [];
-		const progressTasks: string[] = [];
-		const rawEventTypes: string[] = [];
-		const sessionEventTypes: string[] = [];
-		client.onSubagentLifecycle(payload => lifecycleIds.push(payload.id));
-		client.onSubagentProgress(payload => progressTasks.push(payload.task));
-		client.onSubagentEvent(payload => rawEventTypes.push(payload.event.type));
-		client.onSessionEvent(event => sessionEventTypes.push(event.type));
-
-		await client.start();
-		// Plain await, not `.resolves`: on Windows Bun's in-place promise wait never services the child pipe.
-		expect(await client.setSubagentSubscription("events")).toBe("events");
-		await client.promptAndWait("Trigger subagent frames");
-		expect(await client.getSubagents()).toHaveLength(1);
-		expect(await client.getSubagentMessages({ sessionFile: "/tmp/subagent.jsonl" })).toMatchObject({
-			sessionFile: "/tmp/subagent.jsonl",
-		});
-
-		expect(lifecycleIds).toEqual(["SubagentA"]);
-		expect(progressTasks).toEqual(["Do work"]);
-		expect(rawEventTypes).toEqual(["agent_start"]);
-		expect(sessionEventTypes).toContain("notice");
-	});
-
-	test("forwards nested subagent frames published on the shared observability bus", () => {
-		const frames: RpcSubagentFrame[] = [];
-		const eventBus = new EventBus();
-		const registry = new RpcSubagentRegistry(eventBus, frame => frames.push(frame));
-		registry.setSubscriptionLevel("events");
-		eventBus.emit(TASK_SUBAGENT_LIFECYCLE_CHANNEL, {
-			id: "Kid",
-			agent: "task",
-			agentSource: "bundled",
-			status: "started",
-			parentToolCallId: "call-1",
-			index: 1,
-		} satisfies SubagentLifecyclePayload);
-		eventBus.emit(TASK_SUBAGENT_LIFECYCLE_CHANNEL, {
-			id: "Kid.Grandkid",
-			agent: "task",
-			agentSource: "bundled",
-			status: "started",
-			parentToolCallId: "call-2",
-			index: 2,
-		} satisfies SubagentLifecyclePayload);
-		eventBus.emit(TASK_SUBAGENT_EVENT_CHANNEL, {
-			id: "Kid.Grandkid",
-			event: { type: "agent_start" } as SubagentEventPayload["event"],
-		} satisfies SubagentEventPayload);
-		expect(frames.map(frame => frame.type)).toEqual(["subagent_lifecycle", "subagent_lifecycle", "subagent_event"]);
-		expect((frames[1] as { payload: SubagentLifecyclePayload }).payload.id).toBe("Kid.Grandkid");
-		expect((frames[2] as { payload: SubagentEventPayload }).payload.id).toBe("Kid.Grandkid");
-		registry.dispose();
-	});
-
-	test("scopes observability to each root session — another tree's bus stays invisible", () => {
-		const busA = new EventBus();
-		const busB = new EventBus();
-		const framesA: RpcSubagentFrame[] = [];
-		const framesB: RpcSubagentFrame[] = [];
-		const registryA = new RpcSubagentRegistry(busA, frame => framesA.push(frame));
-		const registryB = new RpcSubagentRegistry(busB, frame => framesB.push(frame));
-		registryA.setSubscriptionLevel("events");
-		registryB.setSubscriptionLevel("events");
-		busB.emit(TASK_SUBAGENT_LIFECYCLE_CHANNEL, {
-			id: "Kid",
-			agent: "task",
-			agentSource: "bundled",
-			status: "started",
-			index: 1,
-		} satisfies SubagentLifecyclePayload);
-		expect(framesA).toEqual([]);
-		expect(framesB).toHaveLength(1);
-		registryA.dispose();
-		registryB.dispose();
+			// Plain await, not `.resolves`: on Windows Bun's in-place promise wait never services the child pipe.
+			expect(await client.setSubagentSubscription("events")).toBe("events");
+			await client.promptAndWait("Trigger subagent frames");
+			expect(await client.getSubagents()).toHaveLength(1);
+			expect(await client.getSubagentMessages({ sessionFile: SESSION_FILE })).toMatchObject({
+				sessionFile: SESSION_FILE,
+			});
+			expect(lifecycleIds).toEqual(["SubagentA"]);
+			expect(progressTasks).toEqual(["Do work"]);
+			expect(rawEventTypes).toEqual(["agent_start"]);
+			expect(sessionEventTypes).toContain("notice");
+		} finally {
+			await stop();
+		}
 	});
 });

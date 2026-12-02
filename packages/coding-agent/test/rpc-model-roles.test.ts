@@ -16,7 +16,8 @@ const plain = chatModel("plain", false);
 const draft = chatModel("draft", true, { mode: "effort", efforts: [Effort.Low], unverified: true });
 // A literal id that ends in a thinking level: the suffix belongs to the id.
 const literalMax = chatModel("router:max", true, { mode: "effort", efforts: [Effort.Low] });
-const models = [thinker, plain, draft, literalMax];
+const video = { ...plain, id: "movie", name: "Movie", kind: "video", api: "openrouter-video" } satisfies Model;
+const models = [thinker, plain, draft, literalMax, video];
 
 const registry: ModelBrowserRegistry = {
 	getError: () => undefined,
@@ -31,6 +32,16 @@ function role(settings: Settings, id: string) {
 }
 
 describe("get_model_roles", () => {
+	test("offers only video models for generation and excludes them from chat roles", () => {
+		const settings = Settings.isolated();
+		expect(role(settings, "video")).toMatchObject({
+			section: "kind",
+			source: "default",
+			candidates: [{ id: "movie", kind: "video", thinkingLevels: [] }],
+		});
+		expect(role(settings, "default").candidates.map(candidate => candidate.id)).not.toContain("movie");
+	});
+
 	test("offers each candidate the thinking levels a role assignment can apply", () => {
 		const levels = Object.fromEntries(
 			role(Settings.isolated(), "default").candidates.map(candidate => [candidate.id, candidate.thinkingLevels]),

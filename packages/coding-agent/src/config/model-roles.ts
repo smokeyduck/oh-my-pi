@@ -72,6 +72,13 @@ export const MODEL_ROLES: Record<ModelRole, ModelRoleInfo> = {
 		section: "kind",
 		accepts: model => modelKind(model) === "image",
 	},
+	video: {
+		tag: "VIDEO",
+		name: "Video generation",
+		color: "accent",
+		section: "kind",
+		accepts: model => modelKind(model) === "video" && model.api === "openrouter-video",
+	},
 	web: { tag: "WEB", name: "Web search", color: "success", section: "kind", accepts: acceptsWeb },
 	speech: {
 		tag: "SPEECH",

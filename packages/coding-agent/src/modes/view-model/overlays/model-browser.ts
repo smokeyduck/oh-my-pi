@@ -35,6 +35,7 @@ export type ModelRole =
 	| "advisor"
 	| "widget"
 	| "image"
+	| "video"
 	| "web"
 	| "speech"
 	| "dictation"
@@ -53,6 +54,7 @@ export const MODEL_ROLE_IDS: ModelRole[] = [
 	"advisor",
 	"widget",
 	"image",
+	"video",
 	"web",
 	"speech",
 	"dictation",
@@ -73,7 +75,7 @@ export const CHAT_MODEL_ROLE_IDS: ModelRole[] = [
 	"widget",
 ];
 
-export const KIND_ROLE_IDS: ModelRole[] = ["image", "web", "speech", "dictation", "judge"];
+export const KIND_ROLE_IDS: ModelRole[] = ["image", "video", "web", "speech", "dictation", "judge"];
 
 /** Role lookup used for scoped model resolution. */
 export interface ModelRoleLookup {

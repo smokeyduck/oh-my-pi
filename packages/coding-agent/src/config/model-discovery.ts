@@ -43,7 +43,7 @@ import { parseServiceTierIds } from "@oh-my-pi/pi-catalog/utils";
 import { isRecord, logger } from "@oh-my-pi/pi-utils";
 import { inheritReferenceInput } from "./custom-models";
 import type { ProviderDiscovery } from "./models-config-schema";
-import { isWisaGateway, wisaModelApi } from "./wisa-routing";
+import { askWisaMediaApi, isAskWisaEndpoint, wisaModelApi } from "./wisa-routing";
 
 // Default cap on `max_tokens` for auto-discovered models that do not advertise
 // their own output limit (OpenAI-models-list, Ollama, llama.cpp, new-api/
@@ -565,9 +565,27 @@ export function discoverModelsByProviderType(
 }
 
 export function applyWisaDefaults(config: DiscoveryProviderConfig, models: Model<Api>[]): Model<Api>[] {
-	if (!isWisaGateway(config.provider, config.baseUrl)) return models;
+	if (!isAskWisaEndpoint(config.baseUrl)) return models;
+	const wisaGateway = config.provider === "wisa";
 	return models.map(model => {
 		if (runnerApiKind(model.api)) return model;
+		const mediaApi = askWisaMediaApi(model.id, model.api);
+		if (mediaApi) {
+			const kind = runnerApiKind(mediaApi);
+			return buildModel({
+				...model,
+				api: mediaApi,
+				kind,
+				kindConfig: kind,
+				reasoning: false,
+				thinking: undefined,
+				supportsTools: false,
+				contextWindow: kind === "image" || kind === "video" ? null : model.contextWindow,
+				maxTokens: null,
+				compat: model.compatConfig,
+			} as ModelSpec<Api>);
+		}
+		if (!wisaGateway) return model;
 		const api = config.wisaDefaults ? wisaModelApi(model.id) : config.api;
 		return api === model.api
 			? model
@@ -1358,15 +1376,16 @@ export async function discoverOpenAIModelsList(
 	const models = Array.isArray(payload.data) ? payload.data : [];
 	const references = getBundledModelReferenceIndex();
 	const specs: ModelSpec<Api>[] = [];
-	const wisaGateway = isWisaGateway(providerConfig.provider, providerConfig.baseUrl);
+	const askWisaEndpoint = isAskWisaEndpoint(providerConfig.baseUrl);
+	const wisaGateway = askWisaEndpoint && providerConfig.provider === "wisa";
 	for (const item of models) {
 		if (!item || typeof item.id !== "string") continue;
 		const id = item.id;
 		if (!id) continue;
-		const mediaTask = wisaGateway ? wisaMediaTask(item.mode, item.supported_endpoints) : undefined;
+		const mediaTask = askWisaEndpoint ? wisaMediaTask(item.mode, item.supported_endpoints) : undefined;
 		if (!mediaTask && providerConfig.discovery.type === "litellm" && !isSelectableLiteLLMModelMode(item.mode))
 			continue;
-		if (wisaGateway && !mediaTask && item.chat_completions === false) continue;
+		if (askWisaEndpoint && !mediaTask && item.chat_completions === false) continue;
 		const nativeMetadataForModel = nativeMetadata?.get(id);
 		// Thin OpenAI-compatible proxies frequently omit `context_length`/
 		// `max_model_len` on `/v1/models`, leaving discovered models pinned at
@@ -1391,7 +1410,7 @@ export async function discoverOpenAIModelsList(
 		const reportedContextWindow =
 			toPositiveNumberOrUndefined(item.max_model_len) ??
 			toPositiveNumberOrUndefined(item.context_length) ??
-			(wisaGateway ? toPositiveNumberOrUndefined(item.context_window) : undefined) ??
+			(askWisaEndpoint ? toPositiveNumberOrUndefined(item.context_window) : undefined) ??
 			toPositiveNumberOrUndefined(metadata?.context_window) ??
 			reportedLimitsContextWindow ??
 			toPositiveNumberOrUndefined(item.max_input_tokens) ??

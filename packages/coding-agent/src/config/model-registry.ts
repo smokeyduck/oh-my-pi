@@ -113,7 +113,7 @@ import {
 	resolveConfigHeaders,
 	resolveConfigValue,
 } from "./resolve-config-value";
-import { isWisaGateway } from "./wisa-routing";
+import { askWisaMediaApi, isAskWisaEndpoint, isWisaGateway } from "./wisa-routing";
 import {
 	applyWisaDefaults,
 	buildLlamaCppModel,
@@ -2414,13 +2414,14 @@ export class ModelRegistry {
 		return mergeByModelKey(builtInModels, customModels, (existingModel, customModel) => {
 			// Old AskWisa configurations may pin a chat API on a media ID. When the
 			// same endpoint advertises its media task, keep that route and the user's metadata.
-			const kind = existingModel && existingModel.api !== customModel.api ? runnerApiKind(existingModel.api) : undefined;
+			const kind =
+				existingModel && existingModel.api !== customModel.api ? runnerApiKind(existingModel.api) : undefined;
 			const api =
 				existingModel &&
 				(kind === "image" || kind === "tts" || kind === "video") &&
-				runnerApiKind(customModel.api) !== kind &&
-				isWisaGateway(existingModel.provider, existingModel.baseUrl) &&
-				isWisaGateway(customModel.provider, customModel.baseUrl)
+				customModel.kind === undefined &&
+				isAskWisaEndpoint(existingModel.baseUrl) &&
+				isAskWisaEndpoint(customModel.baseUrl)
 					? existingModel.api
 					: customModel.api;
 			// Same-id custom definitions replace bundled transport behavior, so the
@@ -4610,6 +4611,13 @@ export class ModelRegistry {
 				const providerCompat = providerConfig.disableStrictTools
 					? mergeCompat(providerConfig.compat, { disableStrictTools: true })
 					: providerConfig.compat;
+				const configuredApi = (modelDef.api ?? providerConfig.api) as Api | undefined;
+				const mediaApi =
+					configuredApi &&
+					modelDef.kind === undefined &&
+					isAskWisaEndpoint(modelDef.baseUrl ?? providerConfig.baseUrl)
+						? askWisaMediaApi(modelDef.id, configuredApi)
+						: undefined;
 				const model = buildCustomModelOverlay(
 					providerName,
 					providerConfig.baseUrl!,
@@ -4620,7 +4628,7 @@ export class ModelRegistry {
 					providerCompat,
 					(providerConfig.auth as ProviderAuthMode | undefined) ?? undefined,
 					providerConfig.remoteCompaction,
-					modelDef as CustomModelDefinitionLike,
+					(mediaApi ? { ...modelDef, api: mediaApi } : modelDef) as CustomModelDefinitionLike,
 				);
 				if (!model) continue;
 				models.push(model);

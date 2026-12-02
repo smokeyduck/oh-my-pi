@@ -6,6 +6,7 @@ import {
 } from "@oh-my-pi/pi-catalog/model-thinking";
 import { type Model, modelKind } from "@oh-my-pi/pi-catalog/types";
 import { getKnownRoleIds, getRoleInfo, roleCandidatePool } from "../../config/model-roles";
+import { cfgModelRoleStorage } from "../../config/model-settings";
 import { formatModelSelectorValue, MAX_THINKING_SUFFIX_OPTIONS, parseModelString } from "../../config/model-selector";
 import type { Settings } from "../../config/settings";
 import { desktopThinkingEnabled } from "../../session/desktop-thinking";
@@ -36,6 +37,7 @@ export function buildRpcModelRoleMetadata(settings: Settings): RpcModelRoleMetad
 /** Do not use the session's chat-only catalog for role assignment. */
 export function buildRpcModelRoles(settings: Settings, registry: ModelBrowserRegistry): RpcModelRolesResult {
 	return {
+		storage: cfgModelRoleStorage.get(settings),
 		roles: buildRpcModelRoleMetadata(settings).roles.map(role => {
 			const pool = roleCandidatePool(role.id, settings, registry);
 			const model = settings.getModelRole(role.id);
@@ -43,7 +45,10 @@ export function buildRpcModelRoles(settings: Settings, registry: ModelBrowserReg
 				...role,
 				model,
 				selected: model ? selectedCandidate(model, pool) : undefined,
-				source: settings.getModelRoleSource(role.id),
+				source: settings.isProjectModelRoleRuntimeOverrideActive(role.id)
+					? "project"
+					: settings.getModelRoleProvenance(role.id),
+				projectAssigned: settings.getProjectModelRole(role.id) !== undefined,
 				candidates: pool.map(candidate => ({
 					provider: candidate.provider,
 					id: candidate.id,

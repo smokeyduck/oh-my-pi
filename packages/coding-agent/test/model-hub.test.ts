@@ -84,7 +84,7 @@ function makeModel(provider: string, id: string, kind?: Model["kind"]): Model {
 	return buildModel({
 		id,
 		name: id,
-		api: kind === "image" ? "openai-images" : "ollama-chat",
+		api: kind === "image" ? "openai-images" : kind === "video" ? "openrouter-video" : "ollama-chat",
 		...(kind ? { kind } : {}),
 		provider,
 		baseUrl: "https://example.com",
@@ -98,6 +98,7 @@ function makeModel(provider: string, id: string, kind?: Model["kind"]): Model {
 
 const CHAT = makeModel("test", "chat-model");
 const IMAGE = makeModel("test", "image-model", "image");
+const VIDEO = makeModel("test", "video-model", "video");
 const STT = makeModel("local", "fluid-speech-pro", "stt");
 const HAIKU = makeModel("test", "claude-haiku-4.5");
 const MODEL_A = makeModel("test", "model-a");
@@ -311,8 +312,10 @@ describe("ModelHub", () => {
 		});
 
 		test("separates chat and kind roles and filters role tabs", () => {
-			const settings = { modelRoles: { default: "test/chat-model", image: "test/image-model" } };
-			const { hub } = createHub([CHAT, IMAGE], { scoped: true, settings });
+			const settings = {
+				modelRoles: { default: "test/chat-model", image: "test/image-model", video: "test/video-model" },
+			};
+			const { hub } = createHub([CHAT, IMAGE, VIDEO], { scoped: true, settings });
 			press(hub, UP);
 			const frame = lines(hub);
 			const chatIndex = frame.findIndex(line => line.includes("DEFAULT"));
@@ -322,9 +325,10 @@ describe("ModelHub", () => {
 			expect(frame.slice(chatIndex + 1, kindIndex).some(line => line.includes("─"))).toBe(true);
 
 			press(hub, ALT_RIGHT);
-			expectText(screen(hub), ["DEFAULT"], ["IMAGE"]);
+			expectText(screen(hub), ["DEFAULT"], ["IMAGE", "VIDEO"]);
 			press(hub, OPTION_RIGHT_MAC);
 			expectText(screen(hub), ["IMAGE"], ["DEFAULT"]);
+			expect(rowWith(hub, "VIDEO")).toContain("video-model");
 		});
 
 		test.each([
@@ -806,13 +810,15 @@ describe("ModelHub", () => {
 		});
 
 		test("role strip offers only roles the model can fill", () => {
-			const { hub } = createHub([CHAT, makeModel("web", "perplexity", "search")], { scoped: true });
+			const { hub } = createHub([CHAT, makeModel("web", "perplexity", "search"), VIDEO], { scoped: true });
 			press(hub, "\t", ..."chat-model", ENTER);
 			const chatRoles = ["default", "smol", "judge", "retry-fallback"];
-			expectText(footer(hub, 400), chatRoles, ["image", "web", "speech", "dictation"]);
+			expectText(footer(hub, 400), chatRoles, ["image", "video", "web", "speech", "dictation"]);
 			press(hub, ESC, ESC, ..."perplexity", ENTER); // close strip, clear query
 			// Fallback chains feed chat-section roles: a search model is no chain key.
 			expectText(footer(hub, 400), ["web"], ["fallbacks:", ...chatRoles]);
+			press(hub, ESC, ESC, ..."video-model", ENTER);
+			expectText(footer(hub, 400), ["video"], ["fallbacks:", "image", "web", ...chatRoles]);
 		});
 
 		test("overflowing role strip scrolls left so the selected chip stays visible", () => {

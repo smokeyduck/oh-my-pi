@@ -65,6 +65,7 @@ import {
 } from "../view-model/prompt/word-completion";
 import { orderedSettings } from "../../config/all-settings";
 import { reportedModelLimits } from "../../config/model-discovery";
+import { cfgModelRoleStorage } from "../../config/model-settings";
 import { lookup as lookupSetting } from "../../config/registry";
 import { resolveConfigHeaders } from "../../config/resolve-config-value";
 import { cfgPlanDefaultOnStartup, cfgPlanEnabled } from "../../plan-mode/settings";
@@ -5269,7 +5270,18 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 						session.settings,
 						session.modelRegistry,
 					);
-					session.settings.setModelRole(command.role, roleValue);
+					if (command.scope === "project") {
+						if (cfgModelRoleStorage.get(session.settings) !== "project") {
+							return error(id, "set_model_role", "Model role storage is not set to project.");
+						}
+						if (roleValue !== undefined) {
+							session.settings.setProjectModelRole(command.role, roleValue);
+						} else if (session.settings.getProjectModelRole(command.role) !== undefined) {
+							session.settings.clearProjectModelRole(command.role);
+						}
+					} else {
+						session.settings.setModelRole(command.role, roleValue);
+					}
 					await session.settings.flush();
 					output({
 						type: "config_update",

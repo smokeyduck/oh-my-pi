@@ -418,6 +418,8 @@ export type RpcCommand =
 			modelId: string | null;
 			/** Stored as `modelId`'s `:level` suffix; must be one of the candidate's `thinkingLevels`. */
 			thinkingLevel?: ConfiguredThinkingLevel;
+			/** Omit to write to the profile; project writes require project role storage. */
+			scope?: "global" | "project";
 	  }
 	| { id?: string; type: "get_model_role_metadata" }
 
@@ -1604,11 +1606,14 @@ export interface RpcModelRoleEntry extends RpcModelRoleMetadata {
 	/** Set when `model` names one of `candidates`; absent for aliases, fallback chains and other models. */
 	selected?: RpcModelRoleSelection;
 	source: string;
+	/** Whether this project pins the role independently of the effective selector. */
+	projectAssigned?: boolean;
 	/** Available models accepted by this role, including keyless/local runners. */
 	candidates: RpcModelRoleCandidate[];
 }
 
 export interface RpcModelRolesResult {
+	storage: "global" | "project";
 	roles: RpcModelRoleEntry[];
 }
 

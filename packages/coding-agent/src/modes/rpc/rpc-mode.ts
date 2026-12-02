@@ -2185,7 +2185,12 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 					: hostTools,
 		);
 	const subagentRegistry = subagentEventBus
-		? new RpcSubagentRegistry(subagentEventBus, output, () => session.sessionFile)
+		? new RpcSubagentRegistry(
+				subagentEventBus,
+				output,
+				() => session.sessionFile,
+				() => session.sessionManager.getSessionId(),
+			)
 		: undefined;
 	const planApprovalController = new RpcPlanApprovalController({
 		session,

@@ -22,6 +22,15 @@ export interface SubagentProgressPayload {
 	detached?: boolean;
 }
 
+/** Preflight publishes separately: the child's transcript and lifecycle do not exist yet. */
+export const TASK_SUBAGENT_ROUTING_CHANNEL = "task:subagent:routing";
+
+export interface SubagentRoutingPayload {
+	rootSessionId: string;
+	attemptId: string;
+	progress: SubagentProgressPayload & { parentToolCallId: string };
+}
+
 /** Payload emitted on TASK_SUBAGENT_LIFECYCLE_CHANNEL */
 export interface SubagentLifecyclePayload {
 	id: string;

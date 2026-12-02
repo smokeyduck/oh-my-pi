@@ -539,6 +539,8 @@ export interface ExecutorOptions {
 	modelRoute?: string;
 	/** Optional judged initial route; normal fallback policy is left intact. */
 	judgedModelRoute?: JudgedModelRoute;
+	/** A Judge call started, even if it failed or declined to propose a route. */
+	judgeModelRoutingAttempted?: boolean;
 	/**
 	 * Active model selector of the parent session, used as an auth-aware fallback
 	 * if the resolved subagent model has no working credentials. See #985.
@@ -3664,6 +3666,7 @@ async function finalizeRunResult(args: FinalizeRunArgs): Promise<SingleResult> {
 		resolvedThinkingLevel: progress.resolvedThinkingLevel,
 		resolvedModelIsFallback: progress.resolvedModelIsFallback,
 		resolvedModelRoute: progress.resolvedModelRoute,
+		modelRouting: progress.modelRouting?.status === "selecting" ? undefined : progress.modelRouting,
 		advisor: progress.advisor,
 		error: exitCode !== 0 && stderr ? stderr : undefined,
 		aborted: wasAborted,
@@ -5244,6 +5247,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 		completionProbe,
 	});
 	const progress = monitor.progress;
+	if (options.judgeModelRoutingAttempted) progress.modelRouting = { status: "kept" };
 	let unsubscribe: (() => void) | null = null;
 	// Until the run's result is final, an IRC message waits for its own wake
 	// turn instead of one this run's monitor would take as the result.
@@ -5343,8 +5347,8 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 							modelRole ?? resolveExplicitModelRole(modelPatterns, subagentSettings),
 						)
 					: undefined;
-			const judgedModel = options.judgedModelRoute && resolveJudgedModelRoute(options.judgedModelRoute, modelRegistry);
-			if (judgedModel) progress.resolvedModelRoute = "Initial route selected by native Judge";
+			const judgedRoute = options.judgedModelRoute;
+			const judgedModel = judgedRoute && resolveJudgedModelRoute(judgedRoute, modelRegistry);
 			const {
 				model,
 				thinkingLevel: resolvedThinkingLevel,
@@ -5495,6 +5499,10 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			if (!(await freeAgentIdForSpawn(registry, id))) {
 				refused = true;
 				throw new AgentIdOwnedError(id);
+			}
+			if (judgedModel && judgedRoute) {
+				progress.resolvedModelRoute = "Initial route selected by native Judge";
+				progress.modelRouting = { status: "selected", source: judgedRoute.source, model: judgedRoute.selector };
 			}
 			const sessionManagerPromise = sessionFile
 				? SessionManager.open(sessionFile, undefined, undefined, {
@@ -5866,6 +5874,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 				sessionFile: subtaskSessionFile,
 				index,
 			});
+			if (progress.modelRouting) monitor.scheduleProgress(true);
 
 			const subagentToolNames = session.getEnabledToolNames();
 			const filteredSubagentTools = subagentToolNames.filter(name => !isParentOwnedTool(name));

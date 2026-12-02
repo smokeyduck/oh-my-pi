@@ -334,6 +334,8 @@ export interface SingleResult {
 	resolvedModelIsFallback?: boolean;
 	/** Mirrors {@link AgentProgress.resolvedModelRoute} onto the settled result. */
 	resolvedModelRoute?: string;
+	/** Final outcome of the optional initial-model judgment. */
+	modelRouting?: Exclude<AgentProgress["modelRouting"], { status: "selecting" }>;
 	/** Retains {@link AgentProgress.advisor} after the advised session is disposed. */
 	advisor?: boolean;
 	error?: string;

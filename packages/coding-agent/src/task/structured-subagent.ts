@@ -63,6 +63,7 @@ import { AgentOutputManager } from "./output-manager";
 import { ovnfsWorkspace } from "./ovnfs";
 import { type JudgedModelRoute, judgeSubagentModelRoute } from "./judge-routing";
 import { spawnRootSessionId } from "./root-session";
+import { type SubagentRoutingPayload, TASK_SUBAGENT_ROUTING_CHANNEL } from "./session-observer-registry";
 import { resolveSpawnPolicy, spawnDenial } from "./spawn-policy";
 import type { AgentDefinition } from "./types";
 import type {
@@ -662,6 +663,7 @@ export async function resolveEffectiveSubagentPolicy(
 async function applySpawnHook(
 	request: StructuredSubagentRequest,
 	policy: EffectiveSubagentPolicy,
+	onJudgeAttempt: (policy: EffectiveSubagentPolicy) => Promise<boolean>,
 ): Promise<EffectiveSubagentPolicy> {
 	const emit = request.session.emitBeforeSubagentSpawn;
 	const spawnKey =
@@ -692,7 +694,9 @@ async function applySpawnHook(
 			: { ...policy, modelOverride: replacement, preferHealthyModel: undefined, modelRoute: spawnResult.note };
 	}
 	if (!policy.allowJudgeModelRouting || !isTaskJudgeRoutingEnabled(request.session.settings)) return policy;
-	const judgedModelRoute = await judgeSubagentModelRoute(request, policy.agent, policy.modelRole);
+	const judgedModelRoute = await judgeSubagentModelRoute(request, policy.agent, policy.modelRole, () =>
+		onJudgeAttempt(policy),
+	);
 	return judgedModelRoute ? { ...policy, judgedModelRoute } : policy;
 }
 
@@ -1016,12 +1020,116 @@ function describeSalvagedWork(result: SingleResult): string {
 	return `\n${hint.trim()}`;
 }
 
+type RoutingProgress = (
+	status: AgentProgress["status"],
+	routing: NonNullable<AgentProgress["modelRouting"]>,
+) => void;
+
+function routingProgress(
+	request: StructuredSubagentRequest,
+	policy: EffectiveSubagentPolicy,
+	id: string,
+	rootSessionId: string | undefined,
+): RoutingProgress {
+	const { session, parentToolCallId, detached } = request;
+	const bus = session.subagentEventBus;
+	const attemptId = Snowflake.next().toString();
+	const startedAt = Date.now();
+	const index = request.index ?? 0;
+	const agent = policy.agent.name;
+	const agentSource = policy.agent.source;
+	const task = request.assignment.trim();
+	const parentSubagentId = session.getAgentId?.() ?? undefined;
+	return (status, modelRouting) => {
+		const progress: AgentProgress = {
+			id,
+			index,
+			agent,
+			agentSource,
+			task,
+			assignment: task,
+			status,
+			modelRouting,
+			recentTools: [],
+			recentOutput: [],
+			toolCount: 0,
+			requests: 0,
+			tokens: 0,
+			cost: 0,
+			durationMs: Date.now() - startedAt,
+		};
+		if (status === "pending") request.onProgress?.(progress);
+		if (parentToolCallId && rootSessionId) {
+			const payload: SubagentRoutingPayload = {
+				rootSessionId,
+				attemptId,
+				progress: {
+					index,
+					agent,
+					agentSource,
+					task,
+					assignment: task,
+					parentToolCallId,
+					parentSubagentId,
+					detached,
+					progress,
+				},
+			};
+			bus?.emit(TASK_SUBAGENT_ROUTING_CHANNEL, payload);
+		}
+	};
+}
+
 /**
  * Execute a validated subagent. Preflight errors occur before any artifact
  * lease or child dispatch; callers keep responsibility for their result text.
  */
 export async function runStructuredSubagent(request: StructuredSubagentRequest): Promise<StructuredSubagentResult> {
-	const policy = await applySpawnHook(request, await resolveEffectiveSubagentPolicy(request));
+	const rootSessionId =
+		request.parentToolCallId && request.session.subagentEventBus ? spawnRootSessionId(request.session) : undefined;
+	let id: string | undefined;
+	let publishRouting: RoutingProgress | undefined;
+	let result: SingleResult | undefined;
+	const reserveId = async () =>
+		(id ??= await reserveStructuredSubagentId(request.session, {
+			...request.identity,
+			label: request.identity?.label ?? (request.invocationKind === "eval" ? "EvalAgent" : undefined),
+		}));
+	try {
+		const policy = await applySpawnHook(request, await resolveEffectiveSubagentPolicy(request), async policy => {
+			const id = await reserveId();
+			if (request.signal?.aborted) return false;
+			publishRouting = routingProgress(request, policy, id, rootSessionId);
+			publishRouting("pending", { status: "selecting" });
+			return true;
+		});
+		if (!policy.judgedModelRoute) publishRouting?.("pending", { status: "kept" });
+		const execution = await executeStructuredSubagent(request, policy, reserveId, publishRouting !== undefined);
+		result = execution.result;
+		return execution;
+	} catch (error) {
+		result = error instanceof StructuredSubagentError ? error.result : undefined;
+		throw error;
+	} finally {
+		// Failures before the executor's lifecycle (lease, isolation, cancellation, etc.)
+		// have no ordinary terminal frame. RPC only uses this when preflight still owns the row.
+		if (publishRouting) {
+			const status = result?.aborted || request.signal?.aborted
+				? "aborted"
+				: result?.exitCode === 0 && !result.error
+					? "completed"
+					: "failed";
+			publishRouting(status, result?.modelRouting ?? { status: "kept" });
+		}
+	}
+}
+
+async function executeStructuredSubagent(
+	request: StructuredSubagentRequest,
+	policy: EffectiveSubagentPolicy,
+	reserveId: () => Promise<string>,
+	judgeModelRoutingAttempted: boolean,
+): Promise<StructuredSubagentResult> {
 	const lease = await leaseArtifacts(request.session, request.invocationKind);
 	let changesApplied: boolean | null = null;
 	let mergeSummary = "";
@@ -1039,12 +1147,10 @@ export async function runStructuredSubagent(request: StructuredSubagentRequest):
 			? (result: SingleResult) => request.session.recordEvalSubagentUsage?.(result.usage?.output ?? 0)
 			: undefined;
 	try {
-		const id = await reserveStructuredSubagentId(request.session, {
-			...request.identity,
-			label: request.identity?.label ?? (request.invocationKind === "eval" ? "EvalAgent" : undefined),
-		});
+		const id = await reserveId();
 		await refreshSkillsForAutoload(request.session, policy.agent);
 		const baseOptions = buildExecutorOptions(request, policy, lease, id);
+		baseOptions.judgeModelRoutingAttempted = judgeModelRoutingAttempted;
 		baseOptions.onCleanupDeferred = completion => {
 			deferredCleanup = completion;
 		};
@@ -1094,6 +1200,7 @@ export async function runStructuredSubagent(request: StructuredSubagentRequest):
 		} finally {
 			releaseHold?.();
 		}
+		if (judgeModelRoutingAttempted) result.modelRouting ??= { status: "kept" };
 		settled = result;
 		attachStructuredOutputMetadata(result, policy.schema);
 		hasValidStructuredOutput = result.structuredOutput?.status === "valid";

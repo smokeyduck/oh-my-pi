@@ -12,6 +12,10 @@ import {
 import { RpcSubagentRegistry, readRpcSubagentTranscript } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-subagents";
 import type { RpcSubagentFrame, RpcSubagentSubscriptionLevel } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-types";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
+import {
+	type SubagentRoutingPayload,
+	TASK_SUBAGENT_ROUTING_CHANNEL,
+} from "@oh-my-pi/pi-coding-agent/task/session-observer-registry";
 import type { AgentProgress } from "@oh-my-pi/pi-coding-agent/task/task-details";
 import {
 	type SubagentEventPayload,
@@ -102,7 +106,7 @@ function createSessionChangeSession(options: SessionChangeStubOptions): RpcSessi
 function tracked(level?: RpcSubagentSubscriptionLevel) {
 	const frames: RpcSubagentFrame[] = [];
 	const bus = new EventBus();
-	const registry = new RpcSubagentRegistry(bus, frame => frames.push(frame));
+	const registry = new RpcSubagentRegistry(bus, frame => frames.push(frame), undefined, () => "current-session");
 	registries.push(registry);
 	if (level) registry.setSubscriptionLevel(level);
 	const lifecycle = (overrides: Partial<SubagentLifecyclePayload> = {}) =>
@@ -175,6 +179,51 @@ describe("RPC subagent registry", () => {
 				parentToolCallId: "toolu_parent",
 			},
 		]);
+	});
+
+	test("publishes only owned routing preflight and settles it without admitting ordinary early progress", () => {
+		const { bus, frames, registry, lifecycle, progress } = tracked("progress");
+		const selecting: SubagentRoutingPayload = {
+			rootSessionId: "current-session",
+			attemptId: "attempt-a",
+			progress: {
+				index: 0,
+				agent: "task",
+				agentSource: "bundled",
+				task: "Do work",
+				parentToolCallId: "toolu_parent",
+				progress: createProgress({ status: "pending", modelRouting: { status: "selecting" } }),
+			},
+		};
+		const publish = (payload: SubagentRoutingPayload) => bus.emit(TASK_SUBAGENT_ROUTING_CHANNEL, payload);
+		const aborted: SubagentRoutingPayload = {
+			...selecting,
+			progress: {
+				...selecting.progress,
+				progress: createProgress({ status: "aborted", modelRouting: { status: "kept" } }),
+			},
+		};
+		progress();
+		publish({ ...selecting, rootSessionId: "other-session" });
+		expect(frames).toHaveLength(0);
+		publish(selecting);
+		progress();
+		lifecycle({ parentToolCallId: "other-call" });
+		publish({ ...aborted, attemptId: "attempt-b" });
+		expect(frames).toEqual([{ type: "subagent_progress", payload: selecting.progress }]);
+		expect(registry.getReportedSubagent("SubagentA")).toBeUndefined();
+		expect(() => registry.resolveSessionFile({ subagentId: "SubagentA" })).toThrow();
+		publish(aborted);
+		expect(frames.at(-1)).toEqual({ type: "subagent_progress", payload: aborted.progress });
+		expect(registry.getSubagents().find(row => row.id === "SubagentA")).toMatchObject({ status: "aborted" });
+
+		registry.clear();
+		publish(selecting);
+		lifecycle({ parentToolCallId: "toolu_parent" });
+		progress();
+		publish(aborted);
+		expect(frames.slice(-3).map(frame => frame.type)).toEqual(["subagent_progress", "subagent_lifecycle", "subagent_progress"]);
+		expect(registry.getReportedSubagent("SubagentA")).toMatchObject({ status: "running", sessionFile: SESSION_FILE });
 	});
 
 	test("clears stale snapshots when the active RPC session changes", () => {

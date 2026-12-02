@@ -13,6 +13,7 @@ import {
 	TASK_SUBAGENT_LIFECYCLE_CHANNEL,
 	TASK_SUBAGENT_PROGRESS_CHANNEL,
 } from "../../task";
+import { type SubagentRoutingPayload, TASK_SUBAGENT_ROUTING_CHANNEL } from "../../task/session-observer-registry";
 import type { EventBus } from "../../utils/event-bus";
 import type {
 	RpcSubagentEventFrame,
@@ -121,6 +122,7 @@ export async function readRpcSubagentTranscript(sessionFile: string, fromByte = 
 
 export class RpcSubagentRegistry {
 	#subagents = new Map<string, RpcSubagentSnapshot>();
+	#routingAttempts = new Map<string, string>();
 	/**
 	 * Finished agents, newest-last (LRU). Terminal lifecycle used to DELETE the
 	 * row, so the getSubagents AgentRegistry merge re-discovered the id from a
@@ -136,6 +138,7 @@ export class RpcSubagentRegistry {
 	#output: RpcSubagentOutput;
 	#subscriptionLevel: RpcSubagentSubscriptionLevel = "off";
 	#sessionFile: () => string | undefined;
+	#sessionId: () => string | undefined;
 	/** The session file whose saved agents were read back, and that read. */
 	#restored: { sessionFile: string; done: Promise<void> } | undefined;
 
@@ -143,16 +146,21 @@ export class RpcSubagentRegistry {
 		observabilityBus: EventBus,
 		output: RpcSubagentOutput,
 		sessionFile: () => string | undefined = () => undefined,
+		sessionId: () => string | undefined = () => undefined,
 	) {
 		this.#observabilityBus = observabilityBus;
 		this.#output = output;
 		this.#sessionFile = sessionFile;
+		this.#sessionId = sessionId;
 		this.#unsubscribers.push(
 			observabilityBus.on(TASK_SUBAGENT_LIFECYCLE_CHANNEL, data => {
 				this.handleLifecycle(data as SubagentLifecyclePayload);
 			}),
 			observabilityBus.on(TASK_SUBAGENT_PROGRESS_CHANNEL, data => {
 				this.handleProgress(data as SubagentProgressPayload);
+			}),
+			observabilityBus.on(TASK_SUBAGENT_ROUTING_CHANNEL, data => {
+				this.#handleRoutingProgress(data as SubagentRoutingPayload);
 			}),
 		);
 	}
@@ -164,6 +172,7 @@ export class RpcSubagentRegistry {
 		this.#unsubscribers = [];
 		this.#observabilityBus = undefined;
 		this.#subagents.clear();
+		this.#routingAttempts.clear();
 		this.#terminalSubagents.clear();
 		this.#transcriptSessionFilesBySubagentId.clear();
 		this.#staleSubagentIds.clear();
@@ -189,6 +198,7 @@ export class RpcSubagentRegistry {
 			}
 		}
 		this.#subagents.clear();
+		this.#routingAttempts.clear();
 		this.#terminalSubagents.clear();
 		this.#transcriptSessionFilesBySubagentId.clear();
 		this.#restored = undefined;
@@ -249,7 +259,7 @@ export class RpcSubagentRegistry {
 	 * so it can prove the subagent belongs to this session.
 	 */
 	getReportedSubagent(subagentId: string): RpcSubagentSnapshot | undefined {
-		return this.#subagents.get(subagentId);
+		return this.#routingAttempts.has(subagentId) ? undefined : this.#subagents.get(subagentId);
 	}
 
 	getSubagents(): RpcSubagentSnapshot[] {
@@ -267,6 +277,7 @@ export class RpcSubagentRegistry {
 		const agentRegistry = AgentRegistry.global();
 		for (const ref of agentRegistry.list()) {
 			if (ref.id === MAIN_AGENT_ID || ref.kind === "main") continue;
+			if (this.#routingAttempts.has(ref.id)) continue;
 			// Session changes clear the RPC roster but deliberately keep process-
 			// global refs alive for lifecycle cleanup/history. Do not merge those
 			// old-session refs back into the freshly cleared roster. A genuine new
@@ -325,9 +336,32 @@ export class RpcSubagentRegistry {
 		return false;
 	}
 
+	#rememberTerminal(snapshot: RpcSubagentSnapshot): void {
+		this.#subagents.delete(snapshot.id);
+		this.#terminalSubagents.delete(snapshot.id);
+		this.#terminalSubagents.set(snapshot.id, snapshot);
+		while (this.#terminalSubagents.size > MAX_RETAINED_TERMINAL_SUBAGENTS) {
+			const oldest = this.#terminalSubagents.keys().next();
+			if (oldest.done) break;
+			this.#terminalSubagents.delete(oldest.value);
+		}
+	}
+
 	handleLifecycle(payload: SubagentLifecyclePayload): void {
 		const existing = this.#subagents.get(payload.id);
 		if (existing && !hasSameOwner(payload, existing)) return;
+		if (this.#routingAttempts.has(payload.id)) {
+			// Only a real start from the same tool/parent can promote a preflight row.
+			if (
+				payload.status !== "started" ||
+				payload.parentToolCallId !== existing?.parentToolCallId ||
+				payload.parentSubagentId !== existing?.parentSubagentId ||
+				payload.index !== existing?.index
+			) {
+				return;
+			}
+			this.#routingAttempts.delete(payload.id);
+		}
 		if (!existing && payload.status !== "started") return;
 		const spawnedAt = existing?.spawnedAt ?? this.#terminalSubagents.get(payload.id)?.spawnedAt ?? Date.now();
 		if (payload.status === "started") {
@@ -354,14 +388,7 @@ export class RpcSubagentRegistry {
 		};
 		this.#rememberTranscriptSession(payload.id, sessionFile);
 		if (isTerminalLifecycleStatus(payload.status)) {
-			this.#subagents.delete(payload.id);
-			this.#terminalSubagents.delete(payload.id);
-			this.#terminalSubagents.set(payload.id, snapshot);
-			while (this.#terminalSubagents.size > MAX_RETAINED_TERMINAL_SUBAGENTS) {
-				const oldest = this.#terminalSubagents.keys().next();
-				if (oldest.done) break;
-				this.#terminalSubagents.delete(oldest.value);
-			}
+			this.#rememberTerminal(snapshot);
 		} else {
 			this.#subagents.set(payload.id, snapshot);
 		}
@@ -370,15 +397,53 @@ export class RpcSubagentRegistry {
 		}
 	}
 
+	#handleRoutingProgress({ rootSessionId, attemptId, progress: payload }: SubagentRoutingPayload): void {
+		const { progress, parentToolCallId } = payload;
+		if (rootSessionId !== this.#sessionId() || !parentToolCallId || payload.sessionFile !== undefined) return;
+		const existing = this.#subagents.get(progress.id);
+		if (progress.status === "pending" && progress.modelRouting?.status === "selecting") {
+			if (existing || this.#terminalSubagents.has(progress.id)) return;
+			this.#routingAttempts.set(progress.id, attemptId);
+		} else {
+			if (
+				!existing ||
+				this.#routingAttempts.get(progress.id) !== attemptId ||
+				parentToolCallId !== existing.parentToolCallId ||
+				payload.parentSubagentId !== existing.parentSubagentId ||
+				payload.index !== existing.index
+			) {
+				return;
+			}
+			const route = progress.modelRouting?.status;
+			if (!route || route === "selecting" || progress.status === "running") return;
+			if (progress.status === "pending" && route !== "kept") return;
+		}
+		const snapshot = this.#progressSnapshot(payload, existing);
+		if (progress.status === "pending") {
+			this.#subagents.set(progress.id, snapshot);
+		} else {
+			this.#routingAttempts.delete(progress.id);
+			this.#rememberTerminal(snapshot);
+		}
+		if (this.#subscriptionLevel !== "off") this.#output({ type: "subagent_progress", payload });
+	}
+
 	handleProgress(payload: SubagentProgressPayload): void {
 		const progress = payload.progress;
 		if (this.#staleSubagentIds.has(progress.id)) return;
+		if (this.#routingAttempts.has(progress.id)) return;
 		const existing = this.#subagents.get(progress.id);
 		if (!existing) return;
 		if (!hasSameOwner(payload, existing)) return;
-		const sessionFile = payload.sessionFile ?? existing?.sessionFile;
-		this.#rememberTranscriptSession(progress.id, sessionFile);
-		this.#subagents.set(progress.id, {
+		const snapshot = this.#progressSnapshot(payload, existing);
+		this.#rememberTranscriptSession(progress.id, snapshot.sessionFile);
+		this.#subagents.set(progress.id, snapshot);
+		if (this.#subscriptionLevel !== "off") this.#output({ type: "subagent_progress", payload });
+	}
+
+	#progressSnapshot(payload: SubagentProgressPayload, existing: RpcSubagentSnapshot | undefined): RpcSubagentSnapshot {
+		const { progress } = payload;
+		return {
 			id: progress.id,
 			index: payload.index,
 			agent: payload.agent,
@@ -387,16 +452,13 @@ export class RpcSubagentRegistry {
 			status: progress.status,
 			task: payload.task,
 			assignment: payload.assignment,
-			sessionFile,
+			sessionFile: payload.sessionFile ?? existing?.sessionFile,
 			lastUpdate: Date.now(),
 			parentToolCallId: payload.parentToolCallId ?? existing?.parentToolCallId,
 			parentSubagentId: payload.parentSubagentId ?? existing?.parentSubagentId,
-			spawnedAt: existing.spawnedAt,
+			spawnedAt: existing?.spawnedAt ?? Date.now(),
 			progress,
-		});
-		if (this.#subscriptionLevel !== "off") {
-			this.#output({ type: "subagent_progress", payload });
-		}
+		};
 	}
 
 	handleEvent(payload: SubagentEventPayload): void {

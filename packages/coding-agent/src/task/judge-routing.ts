@@ -28,6 +28,7 @@ export interface JudgedModelRoute {
 	selector: string;
 	modelId: string;
 	provider: string;
+	source: "jev" | "judge";
 	grants: PerCallModelGrants;
 	parentProvider?: string;
 }
@@ -77,6 +78,8 @@ export async function judgeSubagentModelRoute(
 	request: { session: ToolSession; assignment: string; signal?: AbortSignal },
 	agent: AgentDefinition,
 	modelRole: string | undefined,
+	/** Starts observation after the policy gates; false means the dispatch was cancelled meanwhile. */
+	onAttempt: () => Promise<boolean>,
 ): Promise<JudgedModelRoute | undefined> {
 	const { session, signal } = request;
 	const { modelRegistry: registry, settings } = session;
@@ -108,7 +111,7 @@ export async function judgeSubagentModelRoute(
 		const advertised = getPerCallModelAdvertisement(settings, sessionModel, registry);
 		const available = registry.getAvailable("chat");
 		const lookup = { getAvailable: () => available };
-		const choices = new Map<string, JudgedModelRoute>();
+		const choices = new Map<string, Omit<JudgedModelRoute, "source">>();
 		const seen = new Set<string>();
 		const criteria: Record<string, string> = { keep: "Leave the normal Core model route unchanged." };
 		const add = (pattern: string, role: string) => {
@@ -140,8 +143,8 @@ export async function judgeSubagentModelRoute(
 				add(pattern, `@${role}`);
 			}
 		}
-		if (choices.size === 0) return undefined;
-		const { answers } = await judgeNatively(
+		if (choices.size === 0 || signal?.aborted || !(await onAttempt())) return undefined;
+		const { answers, api } = await judgeNatively(
 			"subagent-routing",
 			{
 				state: { assignment, agent: agent.name, normalRole: modelRole ?? null },
@@ -159,7 +162,8 @@ export async function judgeSubagentModelRoute(
 			},
 			TIMEOUT_MS,
 		);
-		return signal?.aborted ? undefined : choices.get(answers.route.choice);
+		const selected = signal?.aborted ? undefined : choices.get(answers.route.choice);
+		return selected && { ...selected, source: api === "typesafe" ? "jev" : "judge" };
 	} catch {
 		// Unavailable, timed out, or malformed judgments never block normal Core routing.
 		return undefined;

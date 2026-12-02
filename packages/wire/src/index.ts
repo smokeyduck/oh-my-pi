@@ -300,6 +300,11 @@ export interface AgentProgress {
 	durationMs: number;
 	/** Resolved model display string in the form `<provider>/<id>`, optionally suffixed with `:<thinkingLevel>` when the level was set explicitly. Undefined when the model could not be resolved. */
 	resolvedModel?: string;
+	/** State of the optional Judge attempt for the initial model, independent of retry fallbacks. */
+	modelRouting?:
+		| { status: "selecting" }
+		| { status: "selected"; source: "jev" | "judge"; model: string }
+		| { status: "kept" };
 }
 
 export interface SubagentProgressPayload {

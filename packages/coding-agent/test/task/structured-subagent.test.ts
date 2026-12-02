@@ -36,6 +36,10 @@ import { createEvalCustomTools } from "@oh-my-pi/pi-coding-agent/task/eval-tools
 import * as executorModule from "@oh-my-pi/pi-coding-agent/task/executor";
 import * as isolationRunner from "@oh-my-pi/pi-coding-agent/task/isolation-runner";
 import { resolveJudgedModelRoute } from "@oh-my-pi/pi-coding-agent/task/judge-routing";
+import {
+	type SubagentRoutingPayload,
+	TASK_SUBAGENT_ROUTING_CHANNEL,
+} from "@oh-my-pi/pi-coding-agent/task/session-observer-registry";
 import { cfgTaskEnableEffort, cfgTaskPerCallModelAllow } from "@oh-my-pi/pi-coding-agent/task/settings";
 import {
 	buildStructuredSubagentRecoveryHint,
@@ -45,8 +49,9 @@ import {
 	type StructuredSubagentRequest,
 } from "@oh-my-pi/pi-coding-agent/task/structured-subagent";
 import type { AgentDefinition } from "@oh-my-pi/pi-coding-agent/task/types";
-import type { SingleResult } from "@oh-my-pi/pi-coding-agent/task/task-details";
+import type { AgentProgress, SingleResult } from "@oh-my-pi/pi-coding-agent/task/task-details";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
+import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import { TempDir } from "@oh-my-pi/pi-utils";
 import { liveAfterGc } from "../helpers/gc";
 
@@ -463,9 +468,9 @@ describe("structured subagent dispatch", () => {
 			);
 		}
 
-		function choice(label: string): JudgmentResult {
+		function choice(label: string, api = "typesafe"): JudgmentResult {
 			return {
-				api: "typesafe",
+				api,
 				provider: "typesafe",
 				model: "jev-fixture",
 				answers: { route: { type: "choice", choice: label, probabilities: { [label]: 1 }, confidence: 1 } },
@@ -532,6 +537,118 @@ describe("structured subagent dispatch", () => {
 			expect(resolveJudgedModelRoute(routes[0], childSession.modelRegistry!)).toBeUndefined();
 		});
 
+		it("reports the backend and exact selected model only when the executor can apply it", async () => {
+			const root = await fs.mkdtemp(path.join(os.tmpdir(), "omp-judged-route-"));
+			const authStorage = await AuthStorage.create(":memory:");
+			authStorage.keys.setRuntime("mock", "test-key");
+			const sourceId = "structured-subagent-judged-route";
+			registerMockApi(sourceId);
+			const modelRegistry = new ModelRegistry(authStorage, path.join(root, "models.yml"));
+			const models = ["fast", "strong"].map(id => createMockModel({ id, handler: () => ({ content: ["Review complete."] }) }));
+			const find = modelRegistry.find.bind(modelRegistry);
+			modelRegistry.find = (provider, id) =>
+				models.find(model => model.provider === provider && model.id === id) ?? find(provider, id);
+			modelRegistry.getAvailable = () => models;
+			mockDiscovery({ ...AGENT, tools: ["read"] });
+			vi.spyOn(judgment, "hasNativeJudge").mockReturnValue(true);
+			const judge = vi.spyOn(judgment, "judgeNatively");
+			try {
+				for (const { api, id, detached, revoke, expected } of [
+					{
+						api: "typesafe",
+						id: "JevInline",
+						detached: false,
+						revoke: false,
+						expected: { status: "selected", source: "jev", model: "mock/strong" },
+					},
+					{
+						api: "anthropic-messages",
+						id: "JudgeDetached",
+						detached: true,
+						revoke: false,
+						expected: { status: "selected", source: "judge", model: "mock/strong" },
+					},
+					{ api: "typesafe", id: "JevRevoked", detached: false, revoke: true, expected: { status: "kept" } },
+				]) {
+					const parent = Object.assign(routingSession({ "task.workerThreads": 0 }), {
+						cwd: root,
+						authStorage,
+						modelRegistry,
+						restrictToolNames: true,
+						enableMCP: false,
+						enableLsp: false,
+						enableIrc: false,
+					});
+					const observed: AgentProgress["modelRouting"][] = [];
+					let releaseArtifacts: (() => Promise<void>) | undefined;
+					let routingWhenCalled: AgentProgress["modelRouting"];
+					judge.mockImplementationOnce(async (_purpose, input) => {
+						routingWhenCalled = observed.at(-1);
+						const route = input.questions.route;
+						const label =
+							route?.type === "choice"
+								? Object.keys(route.criteria).find(key => route.criteria[key]?.includes("(mock/strong)"))
+								: undefined;
+						if (revoke) cfgTaskPerCallModelAllow.override(parent.settings, ["mock/fast"]);
+						return choice(label ?? "keep", api) as never;
+					});
+					try {
+						const settled = await runStructuredSubagent(
+							request({
+								session: parent,
+								identity: { id },
+								detached,
+								structured: false,
+								keepAlive: false,
+								onProgress: progress => observed.push(progress.modelRouting),
+								onArtifactsRetained: cleanup => {
+									releaseArtifacts = cleanup;
+								},
+							}),
+						);
+						expect(routingWhenCalled).toEqual({ status: "selecting" });
+						expect(observed.at(-1)).toEqual(expected);
+						expect(settled.result.modelRouting).toEqual(expected);
+						expect(settled.result.exitCode, settled.result.error ?? settled.result.stderr).toBe(0);
+						expect(settled.result.resolvedModelIdentity).toBe(revoke ? "mock/fast" : "mock/strong");
+					} finally {
+						await AgentRegistry.global().get(id)?.session?.dispose();
+						AgentRegistry.global().unregister(id);
+						await releaseArtifacts?.();
+					}
+				}
+			} finally {
+				unregisterCustomApis(sourceId);
+				authStorage.close();
+				await fs.rm(root, { recursive: true, force: true });
+			}
+		});
+
+		it("settles the routing snapshot on cancellation before lifecycle start", async () => {
+			mockDiscovery();
+			const controller = new AbortController();
+			const bus = new EventBus();
+			const snapshots: AgentProgress[] = [];
+			bus.on(TASK_SUBAGENT_ROUTING_CHANNEL, payload =>
+				snapshots.push((payload as SubagentRoutingPayload).progress.progress),
+			);
+			vi.spyOn(judgment, "hasNativeJudge").mockReturnValue(true);
+			vi.spyOn(judgment, "judgeNatively").mockImplementationOnce(async () => {
+				controller.abort();
+				return choice("route_2") as never;
+			});
+			const childSession = Object.assign(routingSession({ "task.workerThreads": 0 }), {
+				getSessionId: () => "routing-root",
+				subagentEventBus: bus,
+			});
+			const { result } = await runStructuredSubagent(
+				request({ session: childSession, parentToolCallId: "routing-call", signal: controller.signal }),
+			);
+			expect(snapshots[0]).toMatchObject({ status: "pending", modelRouting: { status: "selecting" } });
+			expect(snapshots.at(-1)).toMatchObject({ status: "aborted", modelRouting: { status: "kept" } });
+			expect(result.aborted).toBe(true);
+		});
+
 		it("cannot route to another provider under offline policy or to a disabled provider", async () => {
 			mockDiscovery();
 			vi.spyOn(judgment, "hasNativeJudge").mockReturnValue(true);
@@ -562,7 +679,10 @@ describe("structured subagent dispatch", () => {
 				{ session: role },
 				{ session: extension },
 			]) {
-				const { policy } = await runStructuredSubagent(request(overrides));
+				const onProgress = vi.fn();
+				const { policy, result } = await runStructuredSubagent(request({ ...overrides, onProgress }));
+				expect(onProgress).not.toHaveBeenCalled();
+				expect(result.modelRouting).toBeUndefined();
 				expect(policy.judgedModelRoute).toBeUndefined();
 				expect(policy.modelOverride).toEqual(["mock/strong"]);
 			}
@@ -586,7 +706,8 @@ describe("structured subagent dispatch", () => {
 			judge.mockResolvedValueOnce(choice("keep") as never);
 			judge.mockResolvedValueOnce(choice("mock/catalog-only") as never);
 			for (let i = 0; i < 3; i++) {
-				const { policy } = await runStructuredSubagent(call);
+				const { policy, result } = await runStructuredSubagent(call);
+				expect(result.modelRouting).toEqual({ status: "kept" });
 				expect(policy.modelOverride).toEqual(["mock/fast"]);
 				expect(policy.judgedModelRoute).toBeUndefined();
 			}

@@ -3733,6 +3733,13 @@ pub struct BtwHistoryTurn {
 	pub error: Option<String>,
 }
 
+/// One side-question tool's progress, without arguments or results.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BtwToolActivity {
+	pub tool: BtwToolActivityTool,
+	pub status: BtwToolActivityStatus,
+}
+
 /// A side-question topic: its first turn's fields plus follow-ups; the latest turn is the last follow-up, else the record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BtwHistoryRecord {
@@ -3753,6 +3760,12 @@ pub struct BtwHistoryRecord {
 	pub error: Option<String>,
 	#[serde(rename = "followUps", default, skip_serializing_if = "Option::is_none")]
 	pub follow_ups: Option<Vec<BtwHistoryTurn>>,
+	/// Whether this turn can or did send a message to the main session.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub inject: Option<BtwHistoryRecordInject>,
+	/// Tool progress in execution order; only present while the latest turn is running.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub activity: Option<Vec<BtwToolActivity>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4653,7 +4666,7 @@ pub struct BtwDeltaEvent {
 	pub delta: String,
 }
 
-/// Full side-question record on every lifecycle change (started, complete, cancelled, error); the last one per id wins.
+/// Full side-question record when the latest turn or its tool activity changes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BtwRecordEvent {
 	pub record: BtwHistoryRecord,
@@ -5558,7 +5571,7 @@ pub enum RpcNotification {
 	DictationEnd(DictationEndEvent),
 	/// Text appended to the running side question's latest answer.
 	BtwDelta(BtwDeltaEvent),
-	/// Full side-question record on every lifecycle change (started, complete, cancelled, error); the last one per id wins.
+	/// Full side-question record when the latest turn or its tool activity changes.
 	BtwRecord(BtwRecordEvent),
 	/// Output of a builtin slash command.
 	CommandOutput(CommandOutputEvent),
@@ -6318,6 +6331,19 @@ pub struct BtwCancelResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BtwInjectParams {
+	#[serde(rename = "recordId")]
+	pub record_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BtwInjectResult {
+	pub sent: bool,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GetBtwHistoryResult {
 	pub records: Vec<BtwHistoryRecord>,
 }
@@ -6669,6 +6695,66 @@ impl PromptCacheStatusTier {
 		match self {
 			Self::Short => "short",
 			Self::Long => "long",
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BtwToolActivityTool {
+	#[serde(rename = "read_workspace_file")]
+	ReadWorkspaceFile,
+	#[serde(rename = "web_search")]
+	WebSearch,
+}
+
+impl BtwToolActivityTool {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::ReadWorkspaceFile => "read_workspace_file",
+			Self::WebSearch => "web_search",
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BtwToolActivityStatus {
+	#[serde(rename = "running")]
+	Running,
+	#[serde(rename = "complete")]
+	Complete,
+	#[serde(rename = "error")]
+	Error,
+}
+
+impl BtwToolActivityStatus {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Running => "running",
+			Self::Complete => "complete",
+			Self::Error => "error",
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BtwHistoryRecordInject {
+	#[serde(rename = "ready")]
+	Ready,
+	#[serde(rename = "sending")]
+	Sending,
+	#[serde(rename = "sent")]
+	Sent,
+}
+
+impl BtwHistoryRecordInject {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Ready => "ready",
+			Self::Sending => "sending",
+			Self::Sent => "sent",
 		}
 	}
 }
@@ -8425,6 +8511,23 @@ impl Command for BtwCancelCommand {
 
 	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
 		serde_json::from_value::<BtwCancelResult>(data.unwrap_or_else(|| Value::Object(Map::new()))).map(|result| result.cancelled)
+	}
+}
+
+/// Send the latest completed side question's available steering draft or original question to the main session.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BtwInjectCommand {
+	#[serde(rename = "recordId")]
+	pub record_id: String,
+}
+
+impl Command for BtwInjectCommand {
+	const NAME: &'static str = "btw_inject";
+	const TIMEOUT_MS: Option<u64> = None;
+	type Output = BtwInjectResult;
+
+	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+		serde_json::from_value::<BtwInjectResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
 	}
 }
 

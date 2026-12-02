@@ -892,6 +892,17 @@
 				"clientOmit": []
 			},
 			{
+				"name": "btw_inject",
+				"doc": "Send the latest completed side question's available steering draft or original question to the main session.",
+				"params": "BtwInjectParams",
+				"result": "BtwInjectResult",
+				"nullable": false,
+				"unwrap": null,
+				"timeoutMs": null,
+				"completion": null,
+				"clientOmit": []
+			},
+			{
 				"name": "get_btw_history",
 				"doc": "List the session's side-question records, newest first.",
 				"params": null,
@@ -4023,6 +4034,31 @@
 			],
 			"description": "One question and its answer within a side-question topic."
 		},
+		"BtwToolActivity": {
+			"type": "object",
+			"properties": {
+				"tool": {
+					"enum": [
+						"read_workspace_file",
+						"web_search"
+					],
+					"type": "string"
+				},
+				"status": {
+					"enum": [
+						"running",
+						"complete",
+						"error"
+					],
+					"type": "string"
+				}
+			},
+			"required": [
+				"tool",
+				"status"
+			],
+			"description": "One side-question tool's progress, without arguments or results."
+		},
 		"BtwHistoryRecord": {
 			"type": "object",
 			"properties": {
@@ -4069,6 +4105,22 @@
 					"items": {
 						"$ref": "#/$defs/BtwHistoryTurn"
 					}
+				},
+				"inject": {
+					"enum": [
+						"ready",
+						"sending",
+						"sent"
+					],
+					"type": "string",
+					"description": "Whether this turn can or did send a message to the main session."
+				},
+				"activity": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/BtwToolActivity"
+					},
+					"description": "Tool progress in execution order; only present while the latest turn is running."
 				}
 			},
 			"required": [
@@ -5588,7 +5640,7 @@
 				"type",
 				"record"
 			],
-			"description": "Full side-question record on every lifecycle change (started, complete, cancelled, error); the last one per id wins."
+			"description": "Full side-question record when the latest turn or its tool activity changes."
 		},
 		"CommandOutputEvent": {
 			"type": "object",
@@ -8401,6 +8453,31 @@
 			},
 			"required": [
 				"cancelled"
+			]
+		},
+		"BtwInjectParams": {
+			"type": "object",
+			"properties": {
+				"recordId": {
+					"type": "string"
+				}
+			},
+			"required": [
+				"recordId"
+			]
+		},
+		"BtwInjectResult": {
+			"type": "object",
+			"properties": {
+				"sent": {
+					"type": "boolean"
+				},
+				"reason": {
+					"type": "string"
+				}
+			},
+			"required": [
+				"sent"
 			]
 		},
 		"GetBtwHistoryResult": {

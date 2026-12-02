@@ -47,6 +47,7 @@ import {
 	resolveApproval,
 	resolveApprovalFromContext,
 	restrictedFolderReason,
+	sessionApprovalScope,
 } from "../tools/approval";
 import { getApprovalGrants } from "../tools/approval-cache";
 import { wrapToolWithMetaNotice } from "../tools/output-meta";
@@ -1036,6 +1037,45 @@ export class SessionTools {
 	hasBuiltInTool(name: string): boolean {
 		const tool = resolveToolWireName(this.#toolRegistry, name);
 		return tool !== undefined && this.#builtInToolNames.has(tool.name);
+	}
+
+	/** Get an enabled native implementation, never an extension replacing that name. */
+	getBtwBuiltInTool(name: "read" | "web_search"): AgentTool | undefined {
+		if (!this.#builtInToolNames.has(name) || !this.getEnabledToolNames().includes(name)) return undefined;
+		const tool = this.#toolRegistry.get(name);
+		return tool instanceof ExtensionToolWrapper ? tool.wrappedTool : tool;
+	}
+
+	/** Resolve the normal policy and grants without opening approval UI or invoking extension hooks. */
+	allowsBtwTool(tool: AgentTool, args: unknown, cwd: string): boolean {
+		const { settings, sessionManager } = this.#host;
+		const bridge = this.#host.clientBridge();
+		if (bridge?.capabilities.requestPermission && bridge.requestPermission && PERMISSION_REQUIRED_TOOLS[tool.name]) {
+			return false;
+		}
+		const { approvalMode, userPolicies } = resolveApprovalFromContext({ settings, autoApprove: this.#autoApprove });
+		// Core calls this policy `prompt`; also fail closed on desktop configs spelling it `ask`.
+		const configuredPolicy = userPolicies[tool.name];
+		if (typeof configuredPolicy === "string" && configuredPolicy.trim().toLowerCase() === "ask") return false;
+		const grants =
+			approvalMode === "always-ask-cached"
+				? getApprovalGrants(settings.getAgentDir(), sessionManager.getSessionId())
+				: undefined;
+		const resolved = resolveApproval(
+			tool,
+			args,
+			approvalMode,
+			userPolicies,
+			grants,
+			approvalRestrictions(settings, cwd),
+		);
+		if (resolved.policy === "allow") return true;
+		const scope = sessionApprovalScope(resolved, tool.name);
+		return (
+			scope !== undefined &&
+			(grants === undefined || !tool.approvalCacheTargets?.(args)?.length) &&
+			this.#host.extensionRunner()?.hasSessionApproval(scope.key) === true
+		);
 	}
 
 	/** Updates source provenance when a live registry entry is replaced or restored. */

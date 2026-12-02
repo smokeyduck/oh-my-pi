@@ -453,6 +453,10 @@ export const stateDefs = {
 		},
 		"One question and its answer within a side-question topic.",
 	),
+	BtwToolActivity: doc(
+		{ tool: "'read_workspace_file' | 'web_search'", status: "'running' | 'complete' | 'error'" },
+		"One side-question tool's progress, without arguments or results.",
+	),
 	BtwHistoryRecord: doc(
 		{
 			question: "string",
@@ -465,6 +469,14 @@ export const stateDefs = {
 			id: "string",
 			leafId: "string | null",
 			"followUps?": "BtwHistoryTurn[]",
+			"inject?": doc(
+				"'ready' | 'sending' | 'sent'",
+				"Whether this turn can or did send a message to the main session.",
+			),
+			"activity?": doc(
+				"BtwToolActivity[]",
+				"Tool progress in execution order; only present while the latest turn is running.",
+			),
 		},
 		"A side-question topic: its first turn's fields plus follow-ups; the latest turn is the last follow-up, else the record.",
 	),

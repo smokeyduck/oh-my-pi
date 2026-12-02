@@ -9,6 +9,7 @@ import { cfgBtwInject } from "@oh-my-pi/pi-coding-agent/modes/settings";
 import { createAgentSession } from "@oh-my-pi/pi-coding-agent/sdk";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { untilAborted } from "@oh-my-pi/pi-utils";
 
 // Real SDK session and RPC dispatch with a persisted session; only the model is scripted.
 // A main prompt containing "slow main" streams until aborted. The side channel is scripted at
@@ -16,18 +17,20 @@ import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manage
 // containing "slow" streams one chunk, then waits for its abort signal, where it writes
 // `btw-aborted` and emits a late chunk that must never reach the host; "fail" rejects;
 // a question containing "steer" answers with an `<inject>` block only when its prompt carries the
-// btw.inject steering instruction (`BTW_INJECT=1` turns the setting on); anything else streams two
-// chunks naming the number of replayed context messages.
+// btw.inject steering instruction; "verify sources" pauses during synthetic tool activity;
+// anything else streams two chunks naming the number of replayed context messages.
 const cwd = process.cwd();
 const authStorage = await AuthStorage.create(path.join(cwd, "auth.db"));
 authStorage.keys.setRuntime("anthropic", "test-key");
 const modelRegistry = new ModelRegistry(authStorage, path.join(cwd, "models.yml"));
 const settings = await Settings.init({ inMemory: true, cwd });
-if (process.env.BTW_INJECT === "1") cfgBtwInject.set(settings, true);
+if (process.env.BTW_INJECT !== undefined) cfgBtwInject.set(settings, process.env.BTW_INJECT === "1");
 const { session } = await createAgentSession({
 	cwd,
 	agentDir: cwd,
-	sessionManager: SessionManager.create(cwd, path.join(cwd, "sessions")),
+	sessionManager: SessionManager.create(cwd, path.join(cwd, "sessions"), undefined, {
+		kind: process.env.BTW_CHAT === "1" ? "chat" : undefined,
+	}),
 	authStorage,
 	modelRegistry,
 	settings,
@@ -69,12 +72,32 @@ session.runEphemeralTurn = async args => {
 			timestamp: Date.now(),
 		},
 	});
-	if (args.promptText.includes("steer")) {
+	const question = args.promptText.split("\nQuestion:\n").at(-1)!;
+	if (question.includes("verify sources")) {
+		if (args.btwTools !== "read-only") return reply("Answered without tools.");
+		const proceed = Promise.withResolvers<void>();
+		const watcher = fs.watch(cwd, (_kind, name) => {
+			if (name === "btw-continue") proceed.resolve();
+		});
+		try {
+			await args.onTextDelta?.("Checking sources. ");
+			args.onToolActivity?.({ tool: "read_workspace_file", status: "running" });
+			await untilAborted(args.signal, () => proceed.promise);
+			args.onToolActivity?.({ tool: "read_workspace_file", status: "complete" });
+			args.onToolActivity?.({ tool: "web_search", status: "running" });
+			args.onToolActivity?.({ tool: "web_search", status: "error" });
+			await args.onTextDelta?.("Verified the workspace only.");
+			return reply("Checking sources. Verified the workspace only.");
+		} finally {
+			watcher.close();
+		}
+	}
+	if (question.startsWith("steer")) {
 		const instructed = args.promptText.includes("<inject>");
 		return reply(instructed ? "Try this: <inject>Fix the failing build first.</inject>" : "Fix the build first.");
 	}
-	if (args.promptText.includes("fail")) throw new Error("provider exploded");
-	if (args.promptText.includes("slow")) {
+	if (question.includes("fail")) throw new Error("provider exploded");
+	if (question.includes("slow")) {
 		args.onTextDelta?.("Thinking");
 		const { promise, reject } = Promise.withResolvers<never>();
 		args.signal?.addEventListener(

@@ -35,10 +35,14 @@ async function readWorkspaceText(
 	requestedPath: string,
 	offset: number,
 	signal: AbortSignal,
+	authorize?: (absolutePath: string) => boolean,
 ): Promise<string> {
 	const components = requestedPath.split("/");
 	if (!components.every(validComponent) || !Number.isSafeInteger(offset)) {
 		throw new Error("Use a workspace-relative file path and a valid byte offset.");
+	}
+	if (authorize && !authorize(path.join(root, requestedPath))) {
+		throw new Error("Workspace read is blocked by the session's tool permissions; /btw cannot request approval.");
 	}
 	let target = root;
 	for (let i = 0; i < components.length; i++) {
@@ -92,6 +96,7 @@ export async function runBtwWorkspaceRead(
 	root: string,
 	call: ToolCall,
 	signal: AbortSignal,
+	authorize?: (absolutePath: string) => boolean,
 ): Promise<ToolResultMessage> {
 	const result: ToolResultMessage = {
 		role: "toolResult",
@@ -109,7 +114,7 @@ export async function runBtwWorkspaceRead(
 		if (args instanceof type.errors)
 			throw new Error("Expected a workspace-relative path and an optional non-negative byte offset.");
 		try {
-			text = await readWorkspaceText(root, args.path, args.offset ?? 0, signal);
+			text = await readWorkspaceText(root, args.path, args.offset ?? 0, signal, authorize);
 		} catch (error) {
 			signal.throwIfAborted();
 			// Filesystem errors can contain private absolute paths.

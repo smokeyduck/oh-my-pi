@@ -3,7 +3,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { RpcClient, RpcCommandError } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-client";
-import type { BtwHistoryRecord } from "@oh-my-pi/pi-coding-agent/session/btw-history";
+import type { RpcBtwHistoryRecord } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-types";
 import { isRecord, readJsonl, removeWithRetries } from "@oh-my-pi/pi-utils";
 
 import { rejectionOf } from "./helpers/rejection";
@@ -28,11 +28,11 @@ describe("RPC /btw", () => {
 		const rpc = new RpcClient({
 			command,
 			cwd: directory,
-			env: { PI_CODING_AGENT_DIR: directory, PI_NO_TITLE: "1", ...env },
+			env: { PI_CODING_AGENT_DIR: directory, PI_NO_TITLE: "1", WISA_STUDIO_DEFAULTS: "0", ...env },
 		});
 		client = rpc;
 		const deltas: string[] = [];
-		const records: BtwHistoryRecord[] = [];
+		const records: RpcBtwHistoryRecord[] = [];
 		const waiters: Array<() => void> = [];
 		const wake = () => {
 			for (const resolve of waiters.splice(0)) resolve();
@@ -56,10 +56,15 @@ describe("RPC /btw", () => {
 				await promise;
 			}
 		};
-		/** Consumes the first `btw_record` frame for `id` whose latest turn left `running`. */
-		const settled = async (id: string): Promise<BtwHistoryRecord> => {
+		/** Consumes the first terminal frame at or after the requested follow-up. */
+		const settled = async (id: string, followUps = 0): Promise<RpcBtwHistoryRecord> => {
 			const done = await until(() =>
-				records.find(record => record.id === id && (record.followUps?.at(-1) ?? record).status !== "running"),
+				records.find(
+					record =>
+						record.id === id &&
+						(record.followUps?.length ?? 0) >= followUps &&
+						(record.followUps?.at(-1) ?? record).status !== "running",
+				),
 			);
 			records.splice(records.indexOf(done), 1);
 			return done;
@@ -70,7 +75,7 @@ describe("RPC /btw", () => {
 			await until(() => deltas[0]);
 			return record;
 		};
-		return { rpc, deltas, until, settled, slow };
+		return { rpc, deltas, records, until, settled, slow };
 	}
 
 	test("streams a side answer into history without touching the transcript", async () => {
@@ -85,6 +90,57 @@ describe("RPC /btw", () => {
 		expect(await rpc.getBtwHistory()).toEqual([done]);
 		expect((await rpc.getState()).messageCount).toBe(0);
 	}, 30_000);
+
+	test("reports ordered, payload-free progress while a Studio turn is running", async () => {
+		const { rpc, records, deltas, until, settled } = await start({
+			WISA_STUDIO_DEFAULTS: "1",
+			WISA_BTW_WORKSPACE_READ: "1",
+		});
+		const started = await rpc.btw("verify sources");
+		const working = await until(() =>
+			records.find(record => record.id === started.id && record.activity !== undefined),
+		);
+		expect(working).toMatchObject({ status: "running", answer: "Checking sources. " });
+		expect(working.activity).toEqual([{ tool: "read_workspace_file", status: "running" }]);
+		expect((await rpc.getBtwHistory())[0]).toEqual(working);
+		expect(deltas).toEqual(["Checking sources. "]);
+		await fs.writeFile(path.join(directory!, "btw-continue"), "");
+		const done = await settled(started.id);
+		const progress = records.filter(record => record.activity !== undefined);
+		expect(progress.map(record => record.activity)).toEqual([
+			[{ tool: "read_workspace_file", status: "running" }],
+			[{ tool: "read_workspace_file", status: "complete" }],
+			[
+				{ tool: "read_workspace_file", status: "complete" },
+				{ tool: "web_search", status: "running" },
+			],
+			[
+				{ tool: "read_workspace_file", status: "complete" },
+				{ tool: "web_search", status: "error" },
+			],
+		]);
+		const times = [started, ...progress, done].map(record => record.updatedAt);
+		for (const [index, time] of times.entries()) {
+			if (index > 0) expect(time).toBeGreaterThan(times[index - 1]!);
+		}
+		expect(done).toMatchObject({ status: "complete", answer: "Checking sources. Verified the workspace only." });
+		expect(done).not.toHaveProperty("activity");
+		expect((await rpc.getBtwHistory())[0]).toEqual(done);
+	}, 30_000);
+
+	test.each([
+		{ BTW_CHAT: "1", WISA_BTW_WORKSPACE_READ: "1" },
+		{ BTW_CHAT: "0", WISA_BTW_WORKSPACE_READ: "0" },
+	])(
+		"keeps Chat or an explicitly restricted Studio launch tool-free ($BTW_CHAT)",
+		async env => {
+			const { rpc, records, settled } = await start({ WISA_STUDIO_DEFAULTS: "1", ...env });
+			const started = await rpc.btw("verify sources");
+			expect(await settled(started.id)).toMatchObject({ status: "complete", answer: "Answered without tools." });
+			expect(records.some(record => record.activity !== undefined)).toBe(false);
+		},
+		30_000,
+	);
 
 	test("replays earlier turns as context without emitting the topic's TUI-only title", async () => {
 		const { rpc, settled } = await start();
@@ -148,10 +204,37 @@ describe("RPC /btw", () => {
 		expect((await rpc.getMessages()).filter(message => message.role === "user")).toHaveLength(sent.length);
 	});
 
-	test("with btw.inject off, an answer carries no steering prompt to send", async () => {
-		const { rpc, settled } = await start();
+	test("Studio prefers a draft and otherwise sends the latest original question only on request", async () => {
+		const { rpc, settled } = await start({ WISA_STUDIO_DEFAULTS: "1" });
+		const topic = await rpc.btw("steer the main agent");
+		expect(await settled(topic.id)).toMatchObject({ inject: "ready" });
+		expect((await rpc.getMessages()).filter(message => message.role === "user")).toEqual([]);
+		expect(await rpc.btwInject(topic.id)).toEqual({ sent: true });
+		await rpc.waitForIdle();
+
+		const question = "What did the original check say?";
+		await rpc.btw(question, topic.id);
+		expect(await settled(topic.id, 1)).toMatchObject({
+			inject: "ready",
+			followUps: [{ question, status: "complete" }],
+		});
+		expect((await rpc.getMessages()).filter(message => message.role === "user")).toHaveLength(1);
+		await Promise.all([rpc.btwInject(topic.id), rpc.btwInject(topic.id)]);
+		await rpc.waitForIdle();
+		expect(await rpc.btwInject(topic.id)).toEqual({ sent: true });
+		const userMessages = (await rpc.getMessages()).filter(message => message.role === "user");
+		expect(userMessages).toHaveLength(2);
+		expect(JSON.stringify(userMessages[0])).toContain("Fix the failing build first.");
+		expect(JSON.stringify(userMessages[0])).not.toContain("steer the main agent");
+		expect(JSON.stringify(userMessages[1])).toContain(question);
+		expect((await rpc.getBtwHistory())[0]?.inject).toBe("sent");
+	}, 30_000);
+
+	test("an explicit Studio btw.inject override disables both drafting and send eligibility", async () => {
+		const { rpc, settled } = await start({ WISA_STUDIO_DEFAULTS: "1", BTW_INJECT: "0" });
 		const started = await rpc.btw("steer the main agent");
 		const done = await settled(started.id);
+		expect(done.answer).not.toContain("<inject>");
 		expect(done).not.toHaveProperty("inject");
 		expect(await rejectionOf(rpc.btwInject(started.id))).toMatchObject({
 			message: expect.stringContaining("no steering prompt"),

@@ -517,6 +517,12 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 		unwrap: "cancelled",
 	},
 	{
+		name: "btw_inject",
+		doc: "Send the latest completed side question's available steering draft or original question to the main session.",
+		params: { recordId: "string" },
+		result: { sent: "boolean", "reason?": "string" },
+	},
+	{
 		name: "get_btw_history",
 		doc: "List the session's side-question records, newest first.",
 		result: { records: "BtwHistoryRecord[]" },

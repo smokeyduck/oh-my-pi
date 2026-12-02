@@ -7,6 +7,7 @@ import { requiresNativeTools } from "@oh-my-pi/pi-catalog/compat/tools";
 import { prompt, Snowflake } from "@oh-my-pi/pi-utils";
 import btwUserPrompt from "../prompts/system/btw-user.md" with { type: "text" };
 import type { AgentSession } from "./agent-session";
+import type { EphemeralTurnOptions } from "./agent-session-types";
 import { type BtwHistoryRecord, type BtwHistoryTurn, getBtwTurns } from "./btw-history";
 
 export interface BtwTurnStart {
@@ -68,6 +69,8 @@ export function runBtwTurn(
 		/** Ask for steering prompts in an `<inject>` block (the `btw.inject` setting). */
 		inject?: boolean;
 		workspaceRead?: boolean;
+		btwTools?: EphemeralTurnOptions["btwTools"];
+		onToolActivity?: EphemeralTurnOptions["onToolActivity"];
 		conversationKey: string;
 		onTextDelta: (delta: string) => void;
 		signal: AbortSignal;
@@ -75,10 +78,17 @@ export function runBtwTurn(
 ): Promise<{ replyText: string; assistantMessage: AssistantMessage }> {
 	const model = session.model;
 	if (!model) throw new Error("No active model available for /btw.");
-	const workspaceRead = args.workspaceRead === true && model.supportsTools !== false && !requiresNativeTools(model);
+	const compatibleTools = model.supportsTools !== false && !requiresNativeTools(model);
+	const workspaceRead = args.workspaceRead === true && compatibleTools;
+	const btwTools = compatibleTools ? args.btwTools : args.btwTools && "none";
 	const history: Message[] = [];
 	const renderQuestion = (question: string) =>
-		prompt.render(btwUserPrompt, { question, inject: args.inject, workspaceRead });
+		prompt.render(btwUserPrompt, {
+			question,
+			inject: args.inject,
+			workspaceRead,
+			studioTools: btwTools === "read-only",
+		});
 	for (const turn of args.history ?? []) {
 		history.push({
 			role: "user",
@@ -114,8 +124,10 @@ export function runBtwTurn(
 		promptText: renderQuestion(args.question),
 		promptImages: args.images,
 		history,
-		conversationKey: workspaceRead ? undefined : args.conversationKey,
+		conversationKey: workspaceRead || btwTools === "read-only" ? undefined : args.conversationKey,
 		workspaceRead,
+		btwTools,
+		onToolActivity: args.onToolActivity,
 		// /btw answers are read in full and saved to history: keep the
 		// repeated-line collapse, but not the 4 KiB cap meant for one-liners.
 		replyMaxBytes: Number.POSITIVE_INFINITY,

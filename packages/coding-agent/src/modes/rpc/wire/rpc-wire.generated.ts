@@ -903,6 +903,12 @@ export interface BtwHistoryTurn {
 	error?: string;
 }
 
+/** One side-question tool's progress, without arguments or results. */
+export interface BtwToolActivity {
+	tool: "read_workspace_file" | "web_search";
+	status: "running" | "complete" | "error";
+}
+
 /** A side-question topic: its first turn's fields plus follow-ups; the latest turn is the last follow-up, else the record. */
 export interface BtwHistoryRecord {
 	question: string;
@@ -916,6 +922,10 @@ export interface BtwHistoryRecord {
 	images?: ImageContent[];
 	error?: string;
 	followUps?: BtwHistoryTurn[];
+	/** Whether this turn can or did send a message to the main session. */
+	inject?: "ready" | "sending" | "sent";
+	/** Tool progress in execution order; only present while the latest turn is running. */
+	activity?: BtwToolActivity[];
 }
 
 export interface LoginProvider {
@@ -1385,7 +1395,7 @@ export interface BtwDeltaEvent {
 	delta: string;
 }
 
-/** Full side-question record on every lifecycle change (started, complete, cancelled, error); the last one per id wins. */
+/** Full side-question record when the latest turn or its tool activity changes. */
 export interface BtwRecordEvent {
 	type: "btw_record";
 	record: BtwHistoryRecord;
@@ -2272,6 +2282,15 @@ export interface BtwCancelResult {
 	cancelled: boolean;
 }
 
+export interface BtwInjectParams {
+	recordId: string;
+}
+
+export interface BtwInjectResult {
+	sent: boolean;
+	reason?: string;
+}
+
 export interface GetBtwHistoryResult {
 	records: BtwHistoryRecord[];
 }
@@ -2367,6 +2386,7 @@ export interface RpcWireCommands {
 	predict_word_feedback: { params: PredictWordFeedbackParams; result: undefined };
 	btw: { params: BtwParams; result: BtwResult };
 	btw_cancel: { params: BtwCancelParams; result: BtwCancelResult };
+	btw_inject: { params: BtwInjectParams; result: BtwInjectResult };
 	get_btw_history: { params: undefined; result: GetBtwHistoryResult };
 	composer_prediction_request: { params: undefined; result: undefined };
 	composer_prediction_feedback: { params: ComposerPredictionFeedbackParams; result: undefined };

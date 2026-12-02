@@ -129,7 +129,7 @@ export const frameDefs = {
 	),
 	BtwRecordEvent: doc(
 		{ type: "'btw_record'", record: "BtwHistoryRecord" },
-		"Full side-question record on every lifecycle change (started, complete, cancelled, error); the last one per id wins.",
+		"Full side-question record when the latest turn or its tool activity changes.",
 	),
 	CommandOutputEvent: doc({ type: "'command_output'", text: "string" }, "Output of a builtin slash command."),
 	SessionInfoUpdateEvent: doc(

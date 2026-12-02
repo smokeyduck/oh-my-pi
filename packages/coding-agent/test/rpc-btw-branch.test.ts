@@ -22,6 +22,7 @@ function harness(reply: () => Promise<{ replyText: string; assistantMessage: Ass
 		model: { id: "model", api: "test", provider: "test" },
 		settings: Settings.isolated(),
 		sessionManager: {
+			getHeader: () => undefined,
 			getArtifactsDir: () => null,
 			getSessionId: () => "session-1",
 			getLeafId: () => "leaf-1",

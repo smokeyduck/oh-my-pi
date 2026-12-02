@@ -1135,13 +1135,15 @@ export const cfgInterruptMode = register({
 export const cfgBtwInject = register({
 	id: "btw.inject",
 	type: "boolean",
-	default: false,
+	default: process.env.WISA_STUDIO_DEFAULTS === "1",
 	ui: {
 		tab: "interaction",
 		group: "Input",
 		label: "/btw Steering Inject",
 		description:
-			"When you ask /btw for a steering prompt, it drafts one in <inject> tags, highlighted in the answer; Alt+I (app.btw.inject) sends it to the main session",
+			process.env.WISA_STUDIO_DEFAULTS === "1"
+				? "After /btw answers, you can send its steering draft or your original question to the main session. Nothing is sent automatically."
+				: "When you ask /btw for a steering prompt, it drafts one in <inject> tags, highlighted in the answer; Alt+I (app.btw.inject) sends it to the main session",
 	},
 });
 

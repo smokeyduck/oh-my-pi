@@ -3820,6 +3820,69 @@ func (v *BtwHistoryTurn) decodeFrom(raw map[string]json.RawMessage) error {
 	return nil
 }
 
+// One side-question tool's progress, without arguments or results.
+type BtwToolActivity struct {
+	Tool   BtwToolActivityTool   `json:"tool"`
+	Status BtwToolActivityStatus `json:"status"`
+}
+
+func (v *BtwToolActivity) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "BtwToolActivity", v.decodeFrom)
+}
+
+func (v *BtwToolActivity) decodeFrom(raw map[string]json.RawMessage) error {
+	var out BtwToolActivity
+	d := fieldDecoder{raw: raw, owner: "BtwToolActivity"}
+	d.required("tool", &out.Tool)
+	d.required("status", &out.Status)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+type BtwToolActivityTool string
+
+const (
+	BtwToolActivityToolReadWorkspaceFile BtwToolActivityTool = "read_workspace_file"
+	BtwToolActivityToolWebSearch         BtwToolActivityTool = "web_search"
+)
+
+func (v *BtwToolActivityTool) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "BtwToolActivityTool")
+	if err != nil {
+		return err
+	}
+	switch value := BtwToolActivityTool(s); value {
+	case BtwToolActivityToolReadWorkspaceFile, BtwToolActivityToolWebSearch:
+		*v = value
+		return nil
+	}
+	return unknownValue("BtwToolActivityTool", s)
+}
+
+type BtwToolActivityStatus string
+
+const (
+	BtwToolActivityStatusRunning  BtwToolActivityStatus = "running"
+	BtwToolActivityStatusComplete BtwToolActivityStatus = "complete"
+	BtwToolActivityStatusError    BtwToolActivityStatus = "error"
+)
+
+func (v *BtwToolActivityStatus) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "BtwToolActivityStatus")
+	if err != nil {
+		return err
+	}
+	switch value := BtwToolActivityStatus(s); value {
+	case BtwToolActivityStatusRunning, BtwToolActivityStatusComplete, BtwToolActivityStatusError:
+		*v = value
+		return nil
+	}
+	return unknownValue("BtwToolActivityStatus", s)
+}
+
 // A side-question topic: its first turn's fields plus follow-ups; the latest turn is the last follow-up, else the record.
 type BtwHistoryRecord struct {
 	Question  string    `json:"question"`
@@ -3833,6 +3896,10 @@ type BtwHistoryRecord struct {
 	Images    []ImageContent   `json:"images,omitempty"`
 	Error     *string          `json:"error,omitempty"`
 	FollowUps []BtwHistoryTurn `json:"followUps,omitempty"`
+	// Whether this turn can or did send a message to the main session.
+	Inject *BtwHistoryRecordInject `json:"inject,omitempty"`
+	// Tool progress in execution order; only present while the latest turn is running.
+	Activity []BtwToolActivity `json:"activity,omitempty"`
 }
 
 func (v *BtwHistoryRecord) UnmarshalJSON(data []byte) error {
@@ -3852,11 +3919,34 @@ func (v *BtwHistoryRecord) decodeFrom(raw map[string]json.RawMessage) error {
 	d.optional("images", &out.Images)
 	d.optional("error", &out.Error)
 	d.optional("followUps", &out.FollowUps)
+	d.optional("inject", &out.Inject)
+	d.optional("activity", &out.Activity)
 	if d.err != nil {
 		return d.err
 	}
 	*v = out
 	return nil
+}
+
+type BtwHistoryRecordInject string
+
+const (
+	BtwHistoryRecordInjectReady   BtwHistoryRecordInject = "ready"
+	BtwHistoryRecordInjectSending BtwHistoryRecordInject = "sending"
+	BtwHistoryRecordInjectSent    BtwHistoryRecordInject = "sent"
+)
+
+func (v *BtwHistoryRecordInject) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "BtwHistoryRecordInject")
+	if err != nil {
+		return err
+	}
+	switch value := BtwHistoryRecordInject(s); value {
+	case BtwHistoryRecordInjectReady, BtwHistoryRecordInjectSending, BtwHistoryRecordInjectSent:
+		*v = value
+		return nil
+	}
+	return unknownValue("BtwHistoryRecordInject", s)
 }
 
 type LoginProvider struct {
@@ -5948,7 +6038,7 @@ func (v BtwDeltaEvent) MarshalJSON() ([]byte, error) {
 	return encodeObject(plain(v), `"type":"btw_delta"`, nil)
 }
 
-// Full side-question record on every lifecycle change (started, complete, cancelled, error); the last one per id wins.
+// Full side-question record when the latest turn or its tool activity changes.
 type BtwRecordEvent struct {
 	Record BtwHistoryRecord `json:"record"`
 }
@@ -8913,6 +9003,27 @@ func (v *BtwCancelResult) decodeFrom(raw map[string]json.RawMessage) error {
 	return nil
 }
 
+type BtwInjectResult struct {
+	Sent   bool    `json:"sent"`
+	Reason *string `json:"reason,omitempty"`
+}
+
+func (v *BtwInjectResult) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "BtwInjectResult", v.decodeFrom)
+}
+
+func (v *BtwInjectResult) decodeFrom(raw map[string]json.RawMessage) error {
+	var out BtwInjectResult
+	d := fieldDecoder{raw: raw, owner: "BtwInjectResult"}
+	d.required("sent", &out.Sent)
+	d.optional("reason", &out.Reason)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
 type GetBtwHistoryResult struct {
 	Records []BtwHistoryRecord `json:"records"`
 }
@@ -9878,6 +9989,18 @@ func (c Commands) BtwCancel(ctx context.Context, p BtwCancelCommand) (bool, erro
 	var out BtwCancelResult
 	err := c.call(ctx, "btw_cancel", p, 0, &out)
 	return out.Cancelled, err
+}
+
+// BtwInjectCommand holds the parameters of "btw_inject".
+type BtwInjectCommand struct {
+	RecordID string `json:"recordId"`
+}
+
+// BtwInject sends "btw_inject": Send the latest completed side question's available steering draft or original question to the main session.
+func (c Commands) BtwInject(ctx context.Context, p BtwInjectCommand) (BtwInjectResult, error) {
+	var out BtwInjectResult
+	err := c.call(ctx, "btw_inject", p, 0, &out)
+	return out, err
 }
 
 // GetBtwHistory sends "get_btw_history": List the session's side-question records, newest first.

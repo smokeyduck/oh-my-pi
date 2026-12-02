@@ -56,6 +56,7 @@ import type {
 	RestoredQueuedMessageWithDelivery,
 } from "../../session/agent-session-types";
 import type { BtwHistoryRecord } from "../../session/btw-history";
+import type { BtwToolActivity } from "../../session/btw-side-tools";
 import type { WireSessionEvent } from "../../session/loop-end-wire";
 import type { SessionLeaseReport } from "../../session/session-storage";
 import type { CacheWarmingMode } from "../../session/cache-warmer";
@@ -3917,10 +3918,12 @@ export type RpcResponse =
  */
 export type RpcBtwHistoryRecord = Omit<BtwHistoryRecord, "title"> & {
 	/**
-	 * The latest turn's `<inject>` block (`btw.inject`): `ready` to send with `btw_inject`,
-	 * `sending`, or `sent`. Absent when the turn was not asked with the setting on or drafted none.
+	 * The latest turn's steering draft or original question: `ready` to send with `btw_inject`, `sending`, or `sent`.
+	 * Absent when there is nothing to send or the turn was not asked with `btw.inject` enabled.
 	 */
 	inject?: RpcBtwInjectState;
+	/** Ordered tool progress during the latest running turn. Tool inputs and results are never included. */
+	activity?: readonly BtwToolActivity[];
 };
 
 /** Where a side answer's steering prompt stands; only this process's answers can be sent. */
@@ -3933,7 +3936,7 @@ export interface RpcBtwDeltaFrame {
 	delta: string;
 }
 
-/** Full record snapshot on every lifecycle change: started, complete, cancelled, error. */
+/** Full record snapshot when the latest turn or its tool activity changes. */
 export interface RpcBtwRecordFrame {
 	type: "btw_record";
 	record: RpcBtwHistoryRecord;

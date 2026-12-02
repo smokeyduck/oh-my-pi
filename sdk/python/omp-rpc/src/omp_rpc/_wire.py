@@ -1096,6 +1096,13 @@ class BtwHistoryTurn:
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
+class BtwToolActivity:
+    """One side-question tool's progress, without arguments or results."""
+    tool: Literal["read_workspace_file", "web_search"]
+    status: Literal["running", "complete", "error"]
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
 class BtwHistoryRecord:
     """A side-question topic: its first turn's fields plus follow-ups; the latest turn is the last follow-up, else the record."""
     question: str
@@ -1109,6 +1116,10 @@ class BtwHistoryRecord:
     """Images attached to the question."""
     error: str | None = None
     follow_ups: tuple[BtwHistoryTurn, ...] | None = None
+    inject: Literal["ready", "sending", "sent"] | None = None
+    """Whether this turn can or did send a message to the main session."""
+    activity: tuple[BtwToolActivity, ...] | None = None
+    """Tool progress in execution order; only present while the latest turn is running."""
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
@@ -1616,7 +1627,7 @@ class BtwDeltaEvent:
 
 @dataclass(slots=True, frozen=True, kw_only=True)
 class BtwRecordEvent:
-    """Full side-question record on every lifecycle change (started, complete, cancelled, error); the last one per id wins."""
+    """Full side-question record when the latest turn or its tool activity changes."""
     type: Literal["btw_record"] = "btw_record"
     record: BtwHistoryRecord
 
@@ -2009,6 +2020,12 @@ class GetSessionLeaseResult:
 class LogoutResult:
     remaining_source: str | None = None
     sign_out_error: str | None = None
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
+class BtwInjectResult:
+    sent: bool
+    reason: str | None = None
 
 
 UserContent: TypeAlias = TextContent | ImageContent
@@ -2791,6 +2808,14 @@ def parse_btw_history_turn(value: object, path: str = "BtwHistoryTurn") -> BtwHi
     )
 
 
+def parse_btw_tool_activity(value: object, path: str = "BtwToolActivity") -> BtwToolActivity:
+    payload = expect_object(value, path)
+    return BtwToolActivity(
+        tool=required(payload, "tool", cast('Decoder[Literal["read_workspace_file", "web_search"]]', literal(frozenset({"read_workspace_file", "web_search"}))), path),
+        status=required(payload, "status", cast('Decoder[Literal["running", "complete", "error"]]', literal(frozenset({"running", "complete", "error"}))), path),
+    )
+
+
 def parse_btw_history_record(value: object, path: str = "BtwHistoryRecord") -> BtwHistoryRecord:
     payload = expect_object(value, path)
     return BtwHistoryRecord(
@@ -2804,6 +2829,8 @@ def parse_btw_history_record(value: object, path: str = "BtwHistoryRecord") -> B
         images=optional(payload, "images", array(parse_image_content), path),
         error=optional(payload, "error", decode_str, path),
         follow_ups=optional(payload, "followUps", array(parse_btw_history_turn), path),
+        inject=optional(payload, "inject", cast('Decoder[Literal["ready", "sending", "sent"]]', literal(frozenset({"ready", "sending", "sent"}))), path),
+        activity=optional(payload, "activity", array(parse_btw_tool_activity), path),
     )
 
 
@@ -3821,6 +3848,14 @@ def parse_logout_result(value: object, path: str = "LogoutResult") -> LogoutResu
     )
 
 
+def parse_btw_inject_result(value: object, path: str = "BtwInjectResult") -> BtwInjectResult:
+    payload = expect_object(value, path)
+    return BtwInjectResult(
+        sent=required(payload, "sent", decode_bool, path),
+        reason=optional(payload, "reason", decode_str, path),
+    )
+
+
 def parse_usage_limit_state(value: object, path: str = "UsageLimitState") -> UsageLimitState:
     return dispatch("stage", _USAGE_LIMIT_STATE_CASES)(value, path)
 
@@ -4486,6 +4521,12 @@ class WireClient:
             params["recordId"] = record_id
         return required(expect_object(self._command("btw_cancel", params), "btw_cancel"), "cancelled", decode_bool, "btw_cancel")
 
+    def btw_inject(self, record_id: str) -> BtwInjectResult:
+        """Send the latest completed side question's available steering draft or original question to the main session."""
+        params: dict[str, object] = {}
+        params["recordId"] = record_id
+        return parse_btw_inject_result(self._command("btw_inject", params), "btw_inject")
+
     def get_btw_history(self) -> tuple[BtwHistoryRecord, ...]:
         """List the session's side-question records, newest first."""
         params: dict[str, object] = {}
@@ -4578,7 +4619,7 @@ class WireClient:
         return self._listen("btw_delta", listener)
 
     def on_btw_record(self, listener: Callable[[BtwRecordEvent], None]) -> Callable[[], None]:
-        """Subscribe to `btw_record`: Full side-question record on every lifecycle change (started, complete, cancelled, error); the last one per id wins."""
+        """Subscribe to `btw_record`: Full side-question record when the latest turn or its tool activity changes."""
         return self._listen("btw_record", listener)
 
     def on_command_output(self, listener: Callable[[CommandOutputEvent], None]) -> Callable[[], None]:
@@ -4777,8 +4818,10 @@ __all__ = [
     "BtwDeltaEvent",
     "BtwHistoryRecord",
     "BtwHistoryTurn",
+    "BtwInjectResult",
     "BtwRecordEvent",
     "BtwStatus",
+    "BtwToolActivity",
     "CacheWarmingEndEvent",
     "CacheWarmingMethod",
     "CacheWarmingMode",
@@ -5004,7 +5047,9 @@ __all__ = [
     "parse_btw_delta_event",
     "parse_btw_history_record",
     "parse_btw_history_turn",
+    "parse_btw_inject_result",
     "parse_btw_record_event",
+    "parse_btw_tool_activity",
     "parse_cache_warming_end_event",
     "parse_cache_warming_start_event",
     "parse_cancel_ui_request",

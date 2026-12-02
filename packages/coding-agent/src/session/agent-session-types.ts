@@ -36,6 +36,7 @@ import type { RawSseDebugBuffer } from "../debug/raw-sse-buffer";
 import type { EvalPreludeDefinition } from "../eval/preludes";
 import type { TtsrManager } from "../export/ttsr";
 import type { LoadedCustomCommand } from "../extensibility/custom-commands";
+import type { BtwToolActivity } from "./btw-side-tools";
 import type { CustomTool } from "../extensibility/custom-tools/types";
 import type { ExtensionRunner, PreparedExtension } from "../extensibility/extensions";
 import type { MCPLoadResult } from "../mcp";
@@ -731,6 +732,10 @@ export interface EphemeralTurnOptions {
 	tools?: false;
 	/** Replace the main tool catalog with a bounded read-only tool scoped to the session workspace. */
 	workspaceRead?: boolean;
+	/** Studio RPC only: expose allowed read-only tools, or explicitly opt out of tools. */
+	btwTools?: "read-only" | "none";
+	/** Ordered side-tool start and result events; no arguments or results are included. */
+	onToolActivity?: (activity: BtwToolActivity) => void;
 	/** Optional positive safe-integer output-token cap. Transports that omit or overwrite caller output limits reject this option before inference. On budget-thinking models a cap disables optional thinking (models that require it reject the cap). */
 	maxTokens?: number;
 	/** Run at the model's lowest effort where the provider carries the change as a per-message control that keeps the prompt cache (Anthropic per-message effort, OpenAI `configuration_update`) and the session thinks. Elsewhere the session's reasoning applies, since changing request-level reasoning forfeits the cache. */

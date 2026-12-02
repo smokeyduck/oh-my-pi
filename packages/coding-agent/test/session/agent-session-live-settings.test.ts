@@ -1,4 +1,5 @@
 import { expect, it } from "bun:test";
+import { ADAPTIVE_THRESHOLD_PERCENT } from "@oh-my-pi/pi-agent-core/compaction";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
@@ -123,11 +124,11 @@ it("restores compaction preferences only in the transcript that owns them", asyn
 		const first = current.sessionId;
 		const file = current.sessionFile!;
 		current.setSessionCompactionSettings(first, {
-			"compaction.thresholdPercent": -1,
+			"compaction.thresholdPercent": ADAPTIVE_THRESHOLD_PERCENT,
 			"compaction.methodOrder": ["shake", "soft"],
 			"compaction.enabled": false,
 		});
-		expect(cfgCompactionThresholdPercent.get(settings)).toBe(-1);
+		expect(cfgCompactionThresholdPercent.get(settings)).toBe(ADAPTIVE_THRESHOLD_PERCENT);
 		expect(settings.getProvenanceDetails(cfgCompactionThresholdPercent).globalValue).toBe(20);
 		await manager.ensureOnDisk();
 
@@ -136,13 +137,13 @@ it("restores compaction preferences only in the transcript that owns them", asyn
 		expect(cfgCompactionMethodOrder.get(settings)).toEqual(normalOrder);
 		expect(() => current.setSessionCompactionSettings(first, { "compaction.thresholdPercent": 80 })).toThrow();
 		expect(await current.switchSession(file, { keepModel: true })).toBe(true);
-		expect(cfgCompactionThresholdPercent.get(settings)).toBe(-1);
+		expect(cfgCompactionThresholdPercent.get(settings)).toBe(ADAPTIVE_THRESHOLD_PERCENT);
 
 		await current.dispose();
 		live = undefined;
 		const reopenedSettings = Settings.isolated();
 		live = await start(reopenedSettings, await SessionManager.open(file, cwd));
-		expect(cfgCompactionThresholdPercent.get(reopenedSettings)).toBe(-1);
+		expect(cfgCompactionThresholdPercent.get(reopenedSettings)).toBe(ADAPTIVE_THRESHOLD_PERCENT);
 		expect(cfgCompactionMethodOrder.get(reopenedSettings)).toEqual(["shake", "soft"]);
 		expect(cfgCompactionEnabled.get(reopenedSettings)).toBe(false);
 	} finally {

@@ -1,3 +1,4 @@
+import { ADAPTIVE_THRESHOLD_PERCENT } from "@oh-my-pi/pi-agent-core/compaction";
 import {
 	type AgentCompactionThresholdOverride,
 	validateModelCompactionThresholds,
@@ -8,6 +9,7 @@ import { SHAPE_VARIANT_NAMES } from "@oh-my-pi/snapcompact";
 
 const EMPTY_STRING_ARRAY: string[] = [];
 const EMPTY_MODEL_COMPACTION_THRESHOLDS: Record<string, AgentCompactionThresholdOverride> = {};
+const studioCompaction = process.env.WISA_STUDIO_DEFAULTS === "1";
 
 export const cfgWorkspaceAdditionalDirectories = register({
 	id: "workspace.additionalDirectories",
@@ -156,17 +158,22 @@ export const cfgCompactionMethodOrder = register({
 export const cfgCompactionThresholdPercent = register({
 	id: "compaction.thresholdPercent",
 	type: "number",
-	default: process.env.WISA_STUDIO_DEFAULTS === "1" ? 20 : -1,
+	default: studioCompaction ? ADAPTIVE_THRESHOLD_PERCENT : -1,
 	ui: {
 		tab: "context",
 		group: "Compaction",
 		label: "Compaction Threshold",
-		description: "Percent threshold for context maintenance; set to Default to use legacy reserve-based behavior",
+		description: studioCompaction
+			? "Percent threshold for context maintenance; -2 adapts to the model's context window, -1 uses its reserve"
+			: "Percent threshold for context maintenance; set to Default to use legacy reserve-based behavior",
 		options: [
-			{ value: "default", label: "Default", description: "Window less its reserve, at most 690K tokens" },
-			...(process.env.WISA_STUDIO_DEFAULTS === "1"
-				? []
-				: [{ value: "10", label: "10%", description: "Extremely early maintenance" }]),
+			...(studioCompaction
+				? [
+						{ value: String(ADAPTIVE_THRESHOLD_PERCENT), label: "Auto" },
+						{ value: "-1", label: "Reserve-based", description: "Window less its reserve, at most 690K tokens" },
+					]
+				: [{ value: "default", label: "Default", description: "Window less its reserve, at most 690K tokens" }]),
+			{ value: "10", label: "10%", description: "Extremely early maintenance" },
 			{ value: "20", label: "20%", description: "Very early maintenance" },
 			{ value: "30", label: "30%", description: "Early maintenance" },
 			{ value: "40", label: "40%", description: "Moderately early maintenance" },

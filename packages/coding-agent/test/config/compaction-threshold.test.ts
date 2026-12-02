@@ -124,6 +124,20 @@ describe("compaction.modelThresholds", () => {
 		expect(resolve(createSubagentSettings(agent), deepseek)).toMatchObject({ baseWindowTokens: 120000 });
 	});
 
+	it("uses adaptive compaction by default only in Studio and still honors explicit thresholds", () => {
+		const model = terra(1_050_000);
+		const studio = process.env.WISA_STUDIO_DEFAULTS === "1";
+		expect(describePoint(Settings.isolated(), model)).toMatchObject({
+			tokens: studio ? 210_000 : 690_000,
+			basis: studio ? "20% of window" : "fixed",
+			source: "default",
+		});
+		expect(describePoint(Settings.isolated({ "compaction.thresholdPercent": -1 }), model).tokens).toBe(690_000);
+		expect(describePoint(Settings.isolated({ "compaction.thresholdPercent": 40 }), model).tokens).toBe(420_000);
+		const perModel = Settings.isolated({ "compaction.modelThresholds": { "openai/*": "35%" } });
+		expect(describePoint(perModel, model)).toMatchObject({ tokens: 367_500, source: "openai/*" });
+	});
+
 	it("scales the configured policy from a token entry instead of triggering at it", () => {
 		const cases: [Record<string, number>, number | string, number][] = [
 			[{}, 400_000, 340_000], // reserve policy: the base minus max(15%, 16384)
@@ -217,9 +231,6 @@ describe("compaction.modelThresholds", () => {
 		expect(describePoint(global, capped).basis).toContain("capped by window");
 		const wide = { provider: "anthropic", id: "claude-opus-5-5", contextWindow: 1_000_000 } as Model;
 		expect(describePoint(global, wide)).toMatchObject({ tokens: 300_000, basis: "fixed" });
-		// With nothing configured, the wide window compacts at the default's 690K ceiling.
-		const fallback = { tokens: 690_000, basis: "fixed", source: "default" };
-		expect(describePoint(Settings.isolated({}), wide)).toMatchObject(fallback);
 		const justBelow = Settings.isolated({ "compaction.thresholdTokens": 196_607 });
 		expect(describePoint(justBelow, capped)).toMatchObject({ tokens: 196_607, basis: "fixed" });
 

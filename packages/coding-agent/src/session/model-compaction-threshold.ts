@@ -1,4 +1,9 @@
-import { promptBudgetTokens, resolveThresholdTokens } from "@oh-my-pi/pi-agent-core/compaction";
+import {
+	ADAPTIVE_THRESHOLD_MIN_WINDOW,
+	ADAPTIVE_THRESHOLD_PERCENT,
+	promptBudgetTokens,
+	resolveThresholdTokens,
+} from "@oh-my-pi/pi-agent-core/compaction";
 import type { Model } from "@oh-my-pi/pi-ai";
 import type { ModelCompactionPoint } from "../modes/view-model/overlays/model-browser";
 import { isRecord } from "@oh-my-pi/pi-utils";
@@ -79,11 +84,18 @@ function resolveTrigger(settings: CompactionSettings, window: number): ModelComp
 	}
 	const base = settings.baseWindowTokens;
 	const fromBase = base !== undefined && base > 0 && base < window;
+	const scaledFrom = fromBase ? base : window;
+	const adaptive =
+		settings.thresholdPercent === ADAPTIVE_THRESHOLD_PERCENT && scaledFrom >= ADAPTIVE_THRESHOLD_MIN_WINDOW;
 	// The bare default stops at its absolute ceiling on a wide window: a fixed size, not a share.
-	if (settings.thresholdPercent <= 0 && (base ?? 0) <= 0 && tokens < promptBudgetTokens(window, settings)) {
+	if (
+		!adaptive &&
+		settings.thresholdPercent <= 0 &&
+		(base ?? 0) <= 0 &&
+		tokens < promptBudgetTokens(window, settings)
+	) {
 		return { kind: "fixed", tokens };
 	}
-	const scaledFrom = fromBase ? base : window;
 	// Mirrors `resolveThresholdTokens`' clamp of a configured percentage.
 	const share =
 		settings.thresholdPercent > 0

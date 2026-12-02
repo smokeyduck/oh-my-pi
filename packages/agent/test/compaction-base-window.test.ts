@@ -1,8 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import {
+	ADAPTIVE_THRESHOLD_PERCENT,
 	type CompactionSettings,
 	prepareCompaction,
 	resolveThresholdTokens,
+	shouldCompact,
 } from "@oh-my-pi/pi-agent-core/compaction/compaction";
 import type { SessionEntry } from "@oh-my-pi/pi-agent-core/compaction/entries";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
@@ -39,6 +41,20 @@ describe("baseWindowTokens", () => {
 		expect(resolveThresholdTokens(window, { ...base, thresholdPercent: 90 })).toBe(900_000);
 		// A window whose reserve-based trigger sits below the ceiling keeps it.
 		expect(resolveThresholdTokens(800_000, base)).toBe(680_000);
+	});
+
+	it("uses the adaptive scale at 1M and above, including the exact compaction boundary", () => {
+		const adaptive = { ...base, thresholdPercent: ADAPTIVE_THRESHOLD_PERCENT };
+		expect(resolveThresholdTokens(262_144, adaptive)).toBe(222_823);
+		expect(resolveThresholdTokens(999_999, adaptive)).toBe(690_000);
+		expect(resolveThresholdTokens(window, adaptive)).toBe(200_000);
+		expect(resolveThresholdTokens(1_048_576, adaptive)).toBe(209_715);
+		expect(resolveThresholdTokens(2_000_000, adaptive)).toBe(400_000);
+		expect(resolveThresholdTokens(window, { ...adaptive, reserveTokens: 850_000 })).toBe(150_000);
+		expect(resolveThresholdTokens(window, { ...adaptive, baseWindowTokens: 250_000 })).toBe(212_500);
+		expect(resolveThresholdTokens(window, { ...adaptive, thresholdTokens: 240_000 })).toBe(240_000);
+		expect(shouldCompact(200_000, window, adaptive)).toBe(false);
+		expect(shouldCompact(200_001, window, adaptive)).toBe(true);
 	});
 
 	it("leaves a fixed threshold clamped to the real window, not the base", () => {

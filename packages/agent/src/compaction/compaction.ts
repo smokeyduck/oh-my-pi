@@ -177,6 +177,7 @@ export interface CompactionResult<T = unknown> {
 export interface CompactionSettings {
 	enabled: boolean;
 	strategy?: "context-full" | "handoff" | "shake" | "snapcompact" | "off";
+	/** Positive percentages, {@link ADAPTIVE_THRESHOLD_PERCENT}, or the reserve-based default. */
 	thresholdPercent?: number;
 	thresholdTokens?: number;
 	/**
@@ -223,6 +224,10 @@ export const DEFAULT_RESERVE_TOKENS = 16384;
  * A configured percentage, fixed trigger, or model base is not capped.
  */
 export const DEFAULT_THRESHOLD_CEILING_TOKENS = 690_000;
+
+/** Opt-in policy: compact at 20% on million-token windows, otherwise use the reserve policy. */
+export const ADAPTIVE_THRESHOLD_PERCENT = -2;
+export const ADAPTIVE_THRESHOLD_MIN_WINDOW = 1_000_000;
 
 /**
  * Hysteresis band under the compaction trigger. Maintenance counts as having
@@ -465,6 +470,9 @@ export function resolveThresholdTokens(contextWindow: number, settings: Compacti
 	// reserve so threshold/recovery-band checks stay usable. Explicit valid
 	// configured reserves still define the usable prompt budget.
 	const thresholdPercent = settings.thresholdPercent;
+	if (thresholdPercent === ADAPTIVE_THRESHOLD_PERCENT && contextWindow >= ADAPTIVE_THRESHOLD_MIN_WINDOW) {
+		return Math.min(Math.floor(contextWindow / 5), promptBudgetTokens(contextWindow, settings));
+	}
 	if (typeof thresholdPercent !== "number" || !Number.isFinite(thresholdPercent) || thresholdPercent <= 0) {
 		const budget = promptBudgetTokens(contextWindow, settings);
 		// A model entry's base is a window the user chose to scale from; only the bare default stops at the ceiling.

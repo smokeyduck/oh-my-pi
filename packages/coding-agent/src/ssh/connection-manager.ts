@@ -11,6 +11,11 @@ export interface SSHConnectionTarget {
 	port?: number;
 	keyPath?: string;
 	compat?: boolean;
+	/**
+	 * `false` (`ssh.multiplexing` off): pass no ControlMaster/ControlPath/ControlPersist
+	 * options, start no master, and let ssh_config apply unmodified (#17532).
+	 */
+	multiplexing?: boolean;
 }
 
 export type SSHHostOs = "windows" | "linux" | "macos" | "unknown";
@@ -186,14 +191,15 @@ async function validateKeyPermissions(keyPath?: string, platform: SshPlatform = 
 
 /**
  * Who owns the ControlPath socket for a host: omp's private control directory,
- * or the user's ssh_config (see {@link resolveControlPathOwner}).
+ * the user's ssh_config, or nobody — no multiplexing because the platform lacks
+ * ControlMaster or the target opted out (see {@link resolveControlPathOwner}).
  */
-type ControlPathOwner = "omp" | "config";
+type ControlPathOwner = "omp" | "config" | "none";
 
 function buildCommonArgs(host: SSHConnectionTarget, owner: ControlPathOwner, options?: SSHArgsOptions): string[] {
 	const args = options?.allowStdin ? [] : ["-n"];
 
-	if (supportsSshControlMaster(options?.platform)) {
+	if (owner !== "none") {
 		args.push("-o", "ControlMaster=auto");
 		// A config-owned socket keeps the user's ControlPath and ControlPersist.
 		if (owner === "omp") args.push("-o", `ControlPath=${CONTROL_PATH}`, "-o", "ControlPersist=3600");
@@ -223,10 +229,13 @@ export async function buildInteractiveSshArgs(host: SSHConnectionTarget, remoteC
 	const target = buildSshTarget(host.username, host.host);
 	await validateKeyPermissions(host.keyPath);
 	const args = ["-tt"];
-	if (supportsSshControlMaster()) {
-		ensureSshControlDir();
+	const owner = await resolveControlPathOwner(host);
+	if (owner === "none") {
+		args.push("-o", "ControlMaster=no", "-o", "ControlPath=none");
+	} else {
 		args.push("-o", "ControlMaster=auto");
-		if ((await resolveControlPathOwner(host)) === "omp") {
+		if (owner === "omp") {
+			ensureSshControlDir();
 			args.push("-o", `ControlPath=${CONTROL_PATH}`, "-o", "ControlPersist=3600");
 		}
 	}
@@ -305,11 +314,13 @@ const controlPathOwners = new Map<string, Promise<ControlPathOwner>>();
  * master the user already authenticated — e.g. interactively on an MFA host
  * that `BatchMode=yes` can never reach — serves omp too (#15974). Cached per
  * destination for the process lifetime; a failed lookup keeps omp's socket.
+ * Without ControlMaster support or with `host.multiplexing === false` nobody
+ * owns a socket and commands run unmultiplexed.
  *
  * Throws when the username or host would be parsed as an ssh option.
  */
 function resolveControlPathOwner(host: SSHConnectionTarget, platform?: SshPlatform): Promise<ControlPathOwner> {
-	if (!supportsSshControlMaster(platform)) return Promise.resolve("omp");
+	if (host.multiplexing === false || !supportsSshControlMaster(platform)) return Promise.resolve("none");
 	const target = buildSshTarget(host.username, host.host);
 	const key = `${target}:${host.port ?? ""}`;
 	let owner = controlPathOwners.get(key);
@@ -773,7 +784,7 @@ const verifiedConnections = new Map<string, { at: number; fingerprint: string }>
 
 export async function ensureConnection(host: SSHConnectionTarget, signal?: AbortSignal): Promise<void> {
 	const key = host.name;
-	const fingerprint = `${host.username ?? ""}@${host.host}:${host.port ?? ""}\0${host.keyPath ?? ""}`;
+	const fingerprint = `${host.username ?? ""}@${host.host}:${host.port ?? ""}\0${host.keyPath ?? ""}\0${host.multiplexing !== false}`;
 	const verified = verifiedConnections.get(key);
 	if (
 		verified &&
@@ -784,7 +795,7 @@ export async function ensureConnection(host: SSHConnectionTarget, signal?: Abort
 	) {
 		// The socket directory can be replaced after verification; never hand
 		// OpenSSH an untrusted ControlPath.
-		ensureSshControlDir();
+		if (host.multiplexing !== false) ensureSshControlDir();
 		return;
 	}
 	const pending = pendingConnections.get(key);
@@ -795,7 +806,7 @@ export async function ensureConnection(host: SSHConnectionTarget, signal?: Abort
 
 	const promise = (async () => {
 		ensureSshBinary();
-		ensureSshControlDir();
+		if (host.multiplexing !== false) ensureSshControlDir();
 		await validateKeyPermissions(host.keyPath);
 
 		if (!registered) {
@@ -806,7 +817,11 @@ export async function ensureConnection(host: SSHConnectionTarget, signal?: Abort
 		}
 
 		const target = buildSshTarget(host.username, host.host);
-		if (!supportsSshControlMaster()) {
+		const owner = await resolveControlPathOwner(host);
+		if (owner === "none") {
+			// Multiplexing turned off mid-session: stop the master omp started for the previous target.
+			const previous = activeHosts.get(key);
+			if (previous && previous.multiplexing !== false) await closeConnectionInternal(previous);
 			activeHosts.set(key, host);
 			if (!hostInfoCache.has(key) && !(await loadHostInfoFromDisk(host))) {
 				await probeHostInfo(host, signal);
@@ -814,7 +829,6 @@ export async function ensureConnection(host: SSHConnectionTarget, signal?: Abort
 			return;
 		}
 
-		const owner = await resolveControlPathOwner(host);
 		const commonArgs = buildCommonArgs(host, owner);
 		const check = await runSshSync(["-O", "check", ...commonArgs, target], SSH_HELPER_TIMEOUT_MS, signal);
 		if (check.exitCode === 0 || owner === "config") {
@@ -867,12 +881,11 @@ export async function invalidateHostMetadata(hostNames: Iterable<string>): Promi
 }
 
 async function closeConnectionInternal(host: SSHConnectionTarget): Promise<void> {
-	if (!supportsSshControlMaster()) return;
-	const target = buildSshTarget(host.username, host.host);
 	const owner = await resolveControlPathOwner(host);
 	// Configured sockets may have been replaced by a user's master since the
 	// last check. Never exit a socket that omp doesn't own.
-	if (owner === "config") return;
+	if (owner !== "omp") return;
+	const target = buildSshTarget(host.username, host.host);
 	await runSshSync(["-O", "exit", ...buildCommonArgs(host, owner), target], 5_000);
 }
 

@@ -77,6 +77,7 @@ import { requestTextPrediction, textPredictionBackend } from "../../predict/clie
 import { AgentLifecycleManager } from "../../registry/agent-lifecycle";
 import { type AgentSession, type NavigateTreeResult, SessionBusyError } from "../../session/agent-session";
 import type { AgentSessionHandle } from "../../session/agent-session-handle";
+import { agentMesh } from "../../irc/mesh";
 import { disposeLocalMcpHost } from "../../mcp/host/local";
 import type { MCPManager } from "../../mcp/manager";
 import { reconnectMcpManagerServer } from "../../mcp/oauth-reauth";
@@ -2762,6 +2763,8 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			let text = command.message;
 			let images = command.images;
 			let voiceLanguage = command.type === "abort_and_prompt" ? undefined : command.voiceLanguage;
+			// The client's user is attending: peers this instance is talking to get a fresh wake budget.
+			if (text.trim() || images?.length) agentMesh()?.noteUserInput();
 			const runner = session.extensionRunner;
 			if (runner?.hasHandlers("input")) {
 				const result = await runner.emitInput(text, images, "rpc");
@@ -3583,7 +3586,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 								},
 								bashApproval: () => session.getToolByName("bash")?.approval,
 								sshCommand: async (destination, remoteCommand) => {
-									const target = await resolveSshDestination(destination, session.sessionManager.getCwd());
+									const target = await resolveSshDestination(destination, session.sessionManager.getCwd(), session);
 									return { application: "ssh", args: await buildInteractiveSshArgs(target, remoteCommand) };
 								},
 							})
@@ -4861,14 +4864,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 							return value;
 						},
 					});
-					// Provider-scoped online refresh so the just-persisted credential
-					// re-runs discovery instead of reusing a fresh authoritative cache
-					// row (#5780).
-					await session.modelRegistry.refreshProvider(
-						knownProvider.storeCredentialsAs ?? knownProvider.id,
-						"online",
-					);
-					await session.refreshScopedModels();
+					await session.refreshAfterLogin(command.providerId);
 					emitModelCatalogUpdate();
 					return success(id, "login", { providerId: command.providerId });
 				} catch (err: unknown) {

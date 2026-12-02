@@ -31,13 +31,16 @@ export interface SubagentRoutingPayload {
 	progress: SubagentProgressPayload & { parentToolCallId: string };
 }
 
+/** How a subagent run ended, as its settled lifecycle frame reports it. */
+export type SubagentRunEnd = "completed" | "failed" | "aborted";
+
 /** Payload emitted on TASK_SUBAGENT_LIFECYCLE_CHANNEL */
 export interface SubagentLifecyclePayload {
 	id: string;
 	agent: string;
 	agentSource: AgentSource;
 	description?: string;
-	status: "started" | "completed" | "failed" | "aborted";
+	status: "started" | SubagentRunEnd;
 	sessionFile?: string;
 	parentToolCallId?: string;
 	/** Registry id of the spawning subagent for nested spawns; absent at the root. */
@@ -93,10 +96,21 @@ const STATUS_MAP: Record<string, ObservableSession["status"]> = {
 
 /**
  * The progress a row keeps once its run has ended: a copy without the executor's `extractedToolData` (every `yield`
- * payload and nested `task` result of the run) and `currentToolArgs`, which no reader of an ended row shows.
+ * payload and nested `task` result of the run), `currentToolArgs`, and `inflightTaskDetails`, the live snapshot of a
+ * nested `task` call (its subagents' progress and results), which stays set when the call's end never reaches the
+ * run monitor, as when a run's abort cleanup outruns its grace. No reader of an ended row shows any of them. It keeps
+ * one copy of the prompt: a run with an `assignment` drops `task`, that assignment rendered into the subagent prompt
+ * template, so readers take `assignment ?? task`; a wake or follow-up turn's `task` is its only copy and stays.
  */
 function endedProgress(progress: AgentProgress): AgentProgress {
-	const { extractedToolData: _extractedToolData, currentToolArgs: _currentToolArgs, ...kept } = progress;
+	const {
+		extractedToolData: _extractedToolData,
+		currentToolArgs: _currentToolArgs,
+		inflightTaskDetails: _inflightTaskDetails,
+		...kept
+	} = progress;
+	// `task` is required on the wire type, so the dropped copy is emptied, not deleted.
+	if (kept.assignment !== undefined) kept.task = "";
 	return kept;
 }
 

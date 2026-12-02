@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { getRemoteHostDir } from "@oh-my-pi/pi-utils";
 import {
+	buildInteractiveSshArgs,
 	buildRemoteCommand,
 	extractProbePayload,
 	findProbeMarker,
@@ -22,6 +23,13 @@ describe("buildRemoteCommand stdin handling", () => {
 	it("omits -n when allowStdin is set so the remote command reads piped stdin", async () => {
 		const args = await buildRemoteCommand(TARGET, "cat", { allowStdin: true });
 		expect(args).not.toContain("-n");
+	});
+});
+
+describe("buildInteractiveSshArgs multiplexing opt-out", () => {
+	it("lets OpenSSH apply its own configuration when Core multiplexing is disabled", async () => {
+		const args = await buildInteractiveSshArgs({ ...TARGET, multiplexing: false, port: 2222 }, "exec sh");
+		expect(args).toEqual(["-tt", "-p", "2222", "h", "exec sh"]);
 	});
 });
 

@@ -230,9 +230,7 @@ export async function buildInteractiveSshArgs(host: SSHConnectionTarget, remoteC
 	await validateKeyPermissions(host.keyPath);
 	const args = ["-tt"];
 	const owner = await resolveControlPathOwner(host);
-	if (owner === "none") {
-		args.push("-o", "ControlMaster=no", "-o", "ControlPath=none");
-	} else {
+	if (owner !== "none") {
 		args.push("-o", "ControlMaster=auto");
 		if (owner === "omp") {
 			ensureSshControlDir();

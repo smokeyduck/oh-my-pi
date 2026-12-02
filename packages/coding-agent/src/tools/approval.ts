@@ -71,6 +71,8 @@ type ApprovalSubject = Pick<
 	 * (`allow` is deliberately not inherited — see resolveApproval).
 	 */
 	readonly legacyName?: string;
+	/** Restrictive policy also applies when this call performs another tool's work. */
+	readonly approvalPolicySource?: (args: unknown) => string | undefined;
 };
 
 /** Whether a runtime value names a supported approval mode. */
@@ -442,8 +444,13 @@ function resolvePolicy(
 			: undefined;
 	const inheritedPolicy = legacyPolicy === "deny" || legacyPolicy === "prompt" ? legacyPolicy : undefined;
 	const inheritedPolicyKey = inheritedPolicy !== undefined ? tool.legacyName : undefined;
-	const combinedUserPolicy = userPolicy ?? inheritedPolicy;
-	const combinedUserPolicyKey = userPolicy !== undefined ? tool.name : inheritedPolicyKey;
+	const ownPolicy = userPolicy ?? inheritedPolicy;
+	const policySource = tool.approvalPolicySource?.(args);
+	const sourcePolicy =
+		policySource && Object.hasOwn(userConfig, policySource) ? normalizePolicy(userConfig[policySource]) : undefined;
+	const useSource = sourcePolicy === "deny" || (sourcePolicy === "prompt" && ownPolicy !== "deny");
+	const combinedUserPolicy = useSource ? sourcePolicy : ownPolicy;
+	const combinedUserPolicyKey = useSource ? policySource : userPolicy !== undefined ? tool.name : inheritedPolicyKey;
 
 	if (decision.policy === "deny") {
 		return {

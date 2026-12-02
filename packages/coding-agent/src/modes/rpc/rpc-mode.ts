@@ -3586,7 +3586,11 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 								},
 								bashApproval: () => session.getToolByName("bash")?.approval,
 								sshCommand: async (destination, remoteCommand) => {
-									const target = await resolveSshDestination(destination, session.sessionManager.getCwd(), session);
+									const target = await resolveSshDestination(
+										destination,
+										session.sessionManager.getCwd(),
+										session,
+									);
 									return { application: "ssh", args: await buildInteractiveSshArgs(target, remoteCommand) };
 								},
 							})

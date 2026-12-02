@@ -349,7 +349,11 @@ async function resolveTarget(
 }
 
 /** Resolve a terminal destination using the same validation and settings as `ssh://`. */
-export function resolveSshDestination(destination: string, cwd?: string, scope?: ScopeLike): Promise<SSHConnectionTarget> {
+export function resolveSshDestination(
+	destination: string,
+	cwd?: string,
+	scope?: ScopeLike,
+): Promise<SSHConnectionTarget> {
 	return resolveTarget(parseInternalUrl(`ssh://${destination}/`), cwd, scope);
 }
 

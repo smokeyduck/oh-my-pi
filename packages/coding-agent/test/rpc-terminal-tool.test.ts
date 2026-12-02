@@ -256,6 +256,15 @@ describe("terminal tool approval", () => {
 		const { tool } = setup();
 		// `tools.approval.bash: deny` must not be bypassed through the terminal tool.
 		expect(resolveApproval(tool, { action: "run", command: "ls" }, "yolo", { bash: "deny" }).policy).toBe("deny");
+		expect(resolveApproval(tool, { action: "open" }, "yolo", { terminal: "allow", bash: "deny" }).policy).toBe(
+			"deny",
+		);
+		expect(resolveApproval(tool, { action: "send", id: "t", text: "hello" }, "yolo", { bash: "deny" }).policy).toBe(
+			"deny",
+		);
+		expect(resolveApproval(tool, { action: "exec", id: "t", command: "ls" }, "yolo", { bash: "prompt" }).policy).toBe(
+			"prompt",
+		);
 		expect(resolveApproval(tool, { action: "read", id: "t" }, "always-ask", { bash: "deny" }).policy).toBe("allow");
 
 		// A bash pattern rule that denies the command denies the run too.

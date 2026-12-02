@@ -7,7 +7,14 @@
  */
 import * as path from "node:path";
 import { type } from "@oh-my-pi/omptype";
-import type { AgentTool, AgentToolResult, ToolApproval, ToolApprovalDecision } from "@oh-my-pi/pi-agent-core";
+import type {
+	AgentTool,
+	AgentToolContext,
+	AgentToolResult,
+	ToolApproval,
+	ToolApprovalDecision,
+	ToolApprovalQuery,
+} from "@oh-my-pi/pi-agent-core";
 import terminalDescription from "../../prompts/tools/terminal.md" with { type: "text" };
 import { truncateForPrompt } from "../../tools/approval";
 import { ToolError } from "../../tools/tool-errors";
@@ -141,7 +148,19 @@ export class TerminalTool implements AgentTool<typeof terminalSchema, TerminalTo
 	readonly loadMode = "essential";
 	readonly #sessions = new Map<string, ShellSession>();
 
-	readonly approval = (args: unknown): ToolApprovalDecision => {
+	readonly approvalPolicySource = (args: unknown): "bash" | undefined => {
+		switch ((args as Partial<TerminalParams>).action) {
+			case "list":
+			case "read":
+			case "wait":
+			case "stop":
+				return undefined;
+			default:
+				return "bash";
+		}
+	};
+
+	readonly approval = (args: unknown, context?: AgentToolContext, query?: ToolApprovalQuery): ToolApprovalDecision => {
 		const params = args as Partial<TerminalParams>;
 		switch (params.action) {
 			case "list":
@@ -151,11 +170,11 @@ export class TerminalTool implements AgentTool<typeof terminalSchema, TerminalTo
 			case "stop":
 				return "write";
 			case "open":
-				return params.host ? this.#bashDecision(`ssh ${params.host}`) : { tier: "exec" };
+				return params.host ? this.#bashDecision(`ssh ${params.host}`, context, query) : { tier: "exec" };
 			case "send":
 				return { tier: "exec" };
 			default:
-				return this.#bashDecision(params.command ?? "");
+				return this.#bashDecision(params.command ?? "", context, query);
 		}
 	};
 
@@ -202,9 +221,9 @@ export class TerminalTool implements AgentTool<typeof terminalSchema, TerminalTo
 	}
 
 	/** The `bash` tool's decision for `command`, scoped to the user's bash policy. */
-	#bashDecision(command: string): ToolApprovalDecision {
+	#bashDecision(command: string, context?: AgentToolContext, query?: ToolApprovalQuery): ToolApprovalDecision {
 		const bash = this.options.bashApproval();
-		return typeof bash === "function" ? bash({ command }) : (bash ?? "exec");
+		return typeof bash === "function" ? bash({ command }, context, query) : (bash ?? "exec");
 	}
 
 	#list(): AgentToolResult<TerminalToolDetails> {

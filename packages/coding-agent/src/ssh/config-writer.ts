@@ -83,6 +83,15 @@ export function validateHostName(name: string): string | undefined {
  * @throws Error if host name already exists or validation fails
  */
 export async function addSSHHost(filePath: string, name: string, hostConfig: SSHHostConfig): Promise<void> {
+	await saveSSHHost(filePath, name, hostConfig, false);
+}
+
+/** Write or replace a host after the caller has checked alias collisions. */
+export async function updateSSHHost(filePath: string, name: string, hostConfig: SSHHostConfig): Promise<void> {
+	await saveSSHHost(filePath, name, hostConfig, true);
+}
+
+async function saveSSHHost(filePath: string, name: string, hostConfig: SSHHostConfig, replace: boolean): Promise<void> {
 	// Validate host name
 	const nameError = validateHostName(name);
 	if (nameError) {
@@ -98,7 +107,7 @@ export async function addSSHHost(filePath: string, name: string, hostConfig: SSH
 	const existing = await readSSHConfigFile(filePath);
 
 	// Check for duplicate name
-	if (existing.hosts?.[name]) {
+	if (!replace && existing.hosts?.[name]) {
 		throw new Error(`Host "${name}" already exists in ${filePath}`);
 	}
 

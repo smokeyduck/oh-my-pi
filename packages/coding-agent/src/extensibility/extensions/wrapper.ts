@@ -467,7 +467,7 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 			}
 			if (this.tool.bindApprovalTargets && this.runner.hasUI()) {
 				try {
-					await this.tool.bindApprovalTargets(resolvedArgs, signal);
+					await this.tool.bindApprovalTargets(resolvedArgs, signal, context);
 				} catch (error) {
 					cancelPreflight();
 					throw error;

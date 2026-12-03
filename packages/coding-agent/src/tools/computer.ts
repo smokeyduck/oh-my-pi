@@ -32,6 +32,7 @@ import {
 } from "./computer/protocol";
 import { type ComputerController, ComputerSupervisor } from "./computer/supervisor";
 import { computerTurnInFlight, registerComputerController } from "./computer/owner-state";
+import { earlierCalls, everyCall } from "./earlier-calls";
 import type { ToolSession } from "./index";
 import { renderFunctionRun, renderStatusCallChain } from "./run-code";
 import { ToolError, throwIfAborted } from "./tool-errors";
@@ -254,7 +255,8 @@ export function createComputerTool(
 		name: "computer",
 		label: "Computer",
 		loadMode: "essential",
-		concurrency: "exclusive",
+		// Desktop state is shared with the rest of the batch, independent of the approval tier.
+		effect: "write",
 		get description() {
 			return `${directComputerDescription}\n\n${renderComputerPrompt(computerUsePrompt, cfgComputerTakeover.get(session.settings), false, true)}`;
 		},
@@ -277,10 +279,13 @@ export function createComputerTool(
 			if (guardApproval) return tier;
 			return tier === "read" ? "read" : { tier: "exec", policy: "prompt", reason: "Desktop input or mutation" };
 		},
-		bindApprovalTargets: async (args, signal) => {
+		bindApprovalTargets: async (args, signal, context) => {
 			if (!guardApproval) return;
 			const params = getComputerToolSchema()(args);
 			if (params instanceof type.errors || params.action !== "call" || isReadOnlyComputerCall(params.chain)) return;
+			// Capture the reviewed desktop state after earlier effects in the batch.
+			const earlier = earlierCalls(context, signal, everyCall);
+			if (earlier) await earlier;
 			const key = args as object;
 			approvals.delete(key);
 			if (!cfgComputerEnabled.get(session.settings)) throw new ToolError("Computer use is disabled.");
@@ -320,6 +325,8 @@ export function createComputerTool(
 			return [...(state ? [`Target: ${safeLine(state.label)}`] : []), `Action: ${safeLine(parts.join("."))}`];
 		},
 		execute: async (_id, params, signal, _onUpdate, context) => {
+			const earlier = earlierCalls(context, signal, everyCall);
+			if (earlier) await earlier;
 			if (!cfgComputerEnabled.get(session.settings)) throw new ToolError("Computer use is disabled.");
 			if (params.action === "close" && !controller)
 				return { content: [{ type: "text", text: "No computer session open" }] };

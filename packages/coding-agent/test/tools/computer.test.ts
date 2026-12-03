@@ -848,6 +848,7 @@ describe("computer prelude", () => {
 		const wrapper = new ExtensionToolWrapper(tool, {
 			hasHandlers: () => false,
 			consumeToolCallEmitted: () => false,
+			waitForToolApprovalPreview: async () => {},
 			hasUI: () => true,
 			getUIContext: () => ({ select }),
 			runScoped<T>(fn: () => T): T {
@@ -876,7 +877,28 @@ describe("computer prelude", () => {
 			}
 			expect(native.clickCount).toBe(3);
 			expect(select).not.toHaveBeenCalled();
-			await wrapper.execute("stable", call, undefined, undefined, approvedContext);
+			// A previous desktop effect must settle before capturing the approval target.
+			let earlier: Promise<void> | undefined;
+			await wrapper.execute("stable", call, undefined, undefined, {
+				...approvedContext,
+				toolCall: {
+					batchId: "desktop",
+					index: 1,
+					total: 2,
+					toolCalls: [
+						{ id: "earlier", name: "computer" },
+						{ id: "stable", name: "computer" },
+					],
+					earlierSettled: matches => {
+						if (!matches({ id: "earlier", name: "computer", tool: undefined, args: call, effect: "write" }))
+							return;
+						return (earlier ??= Promise.resolve().then(() => {
+							native.pixel += 1;
+						}));
+					},
+				},
+			});
+			expect(native.pixel).toBe(1);
 			expect(native.clickCount).toBe(4);
 			changeOnApproval = true;
 			await expect(wrapper.execute("stale", call, undefined, undefined, approvedContext)).rejects.toThrow(
@@ -2565,7 +2587,7 @@ describe("expanded computer APIs", () => {
 		expect(native.clickCount).toBe(0);
 		expect(native.operations).toEqual([]);
 		expect(readsAtStop).toBeDefined();
-		expect(native.capabilityReads).toBe(readsAtStop);
+		expect(readsAtStop).toBe(native.capabilityReads);
 	});
 
 	it.each([

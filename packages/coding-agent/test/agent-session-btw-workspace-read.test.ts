@@ -17,6 +17,7 @@ import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manage
 import { recordApprovalGrant } from "@oh-my-pi/pi-coding-agent/tools/approval";
 import { getApprovalGrants } from "@oh-my-pi/pi-coding-agent/tools/approval-cache";
 import { ReadTool } from "@oh-my-pi/pi-coding-agent/tools/read";
+import type { Tool } from "@oh-my-pi/pi-coding-agent/tools/registry";
 import { WebSearchTool } from "@oh-my-pi/pi-coding-agent/web/search";
 
 function call(name: string, path: string) {
@@ -136,7 +137,7 @@ test.each([
 	const obfuscator = new SecretObfuscator([{ type: "plain", content: secret }]);
 	const placeholder = obfuscator.obfuscate(secret);
 	const queries: string[] = [];
-	const toolSession = { cwd, hasUI: false, settings };
+	const toolSession = { cwd, hasUI: false, settings, getSessionFile: () => null, getSessionSpawns: () => null };
 	const workspaceRead = new ReadTool(toolSession);
 	const nativeSearch = new WebSearchTool(toolSession);
 	nativeSearch.execute = async (_id, params) => {
@@ -208,7 +209,7 @@ test.each([
 		settings,
 		modelRegistry: new ModelRegistry(authStorage),
 		sideStreamFn: mock.stream,
-		toolRegistry: new Map<string, AgentTool>([
+		toolRegistry: new Map<string, Tool>([
 			["read", workspaceRead],
 			["web_search", search],
 			["write", write],
@@ -244,10 +245,10 @@ test.each([
 			{ tool: read, status: "running" },
 			{ tool: read, status: readOk ? "complete" : "error" },
 			...(expectsSearch
-				? [
+				? ([
 						{ tool: "web_search", status: "running" },
 						{ tool: "web_search", status: webOk ? "complete" : "error" },
-					]
+					] as const)
 				: []),
 			"answer",
 		]);

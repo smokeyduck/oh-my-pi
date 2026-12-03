@@ -2762,7 +2762,7 @@ export type RpcResponse =
 			type: "response";
 			command: "clear_context";
 			success: true;
-			data: { cleared: boolean; droppedCount?: number };
+			data: { cleared: boolean; droppedCount: number };
 	  }
 
 	// Per-subagent lifecycle

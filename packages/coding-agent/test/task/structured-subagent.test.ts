@@ -569,7 +569,7 @@ describe("structured subagent dispatch", () => {
 						expected: { status: "selected", source: "judge", model: "mock/strong" },
 					},
 					{ api: "typesafe", id: "JevRevoked", detached: false, revoke: true, expected: { status: "kept" } },
-				]) {
+				] as const) {
 					const parent = Object.assign(routingSession({ "task.workerThreads": 0 }), {
 						cwd: root,
 						authStorage,

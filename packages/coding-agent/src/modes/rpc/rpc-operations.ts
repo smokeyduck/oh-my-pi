@@ -12,6 +12,7 @@ import type { SecurityTargetRequest } from "../../security/preflight";
 import { SecurityStore } from "../../security/store";
 import type { AgentSession } from "../../session/agent-session";
 import {
+	addSSHHost,
 	readSSHConfigFile,
 	removeSSHHost,
 	type SSHHostConfig,
@@ -278,13 +279,11 @@ export async function manageRpcSshHost(
 		...(host.description?.trim() ? { description: host.description.trim() } : {}),
 		...(host.compat ? { compat: true } : {}),
 	};
-	if (action === "create") {
-		const existing = await readSSHConfigFile(filePath);
-		if (existing.hosts?.[name]) throw new Error(`Host "${name}" already exists`);
-	}
 	const sourceName = previousName ?? name;
 	const sourcePath = getSSHConfigPath(previousScope ?? scope, cwd);
-	if (action === "update" && sourcePath !== filePath) {
+	if (action === "create") {
+		await addSSHHost(filePath, name, config);
+	} else if (sourcePath !== filePath) {
 		const [source, destination] = await Promise.all([readSSHConfigFile(sourcePath), readSSHConfigFile(filePath)]);
 		if (!source.hosts?.[sourceName]) throw new Error(`Host "${sourceName}" not found`);
 		if (destination.hosts?.[name]) throw new Error(`Host "${name}" already exists in ${scope} config`);
@@ -295,7 +294,7 @@ export async function manageRpcSshHost(
 			await removeSSHHost(filePath, name).catch(() => undefined);
 			throw error;
 		}
-	} else if (action === "update" && previousName && previousName !== name) {
+	} else if (previousName && previousName !== name) {
 		const existing = await readSSHConfigFile(filePath);
 		if (!existing.hosts?.[previousName]) throw new Error(`Host "${previousName}" not found`);
 		if (existing.hosts[name]) throw new Error(`Host "${name}" already exists`);

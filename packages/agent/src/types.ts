@@ -1224,7 +1224,7 @@ export interface AgentTool<
 	 * Capture per-invocation targets after policy checks, immediately before an interactive approval.
 	 * Approval details and execution can then use the same binding.
 	 */
-	bindApprovalTargets?: (args: unknown, signal?: AbortSignal) => void | Promise<void>;
+	bindApprovalTargets?: (args: unknown, signal?: AbortSignal, context?: AgentToolContext) => void | Promise<void>;
 
 	/**
 	 * Query paths a call reads beyond its working directory, matched against restricted folders when

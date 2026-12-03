@@ -45,7 +45,13 @@ import { buildOutputValidator } from "../tools/output-schema-validator";
 import { trackLateCleanup } from "../utils/late-cleanup";
 import { type DiscoveryResult, discoverAgents, getAgent } from "./discovery";
 import { renderStepPrompts } from "./steps";
-import { type ExecutorOptions, runSubprocess, type SubagentToolResult, usesYield } from "./executor";
+import {
+	type ExecutorOptions,
+	runSubprocess,
+	type SubagentToolResult,
+	usesYield,
+	type WakeJobUpdate,
+} from "./executor";
 import {
 	applyEligibleNestedPatches,
 	type IsolationContext,
@@ -200,6 +206,8 @@ export interface StructuredSubagentRequest {
 	onProgress?: (progress: AgentProgress) => void;
 	/** See {@link ExecutorOptions.onToolResult}. */
 	onToolResult?: (result: SubagentToolResult) => void;
+	/** See {@link ExecutorOptions.onWakeJob}. */
+	onWakeJob?: (update: WakeJobUpdate) => void;
 }
 
 /** A normalized preflight result, reusable by tests and adapters. */
@@ -218,7 +226,7 @@ export interface EffectiveSubagentPolicy {
 	/** Whether the resolved policy leaves the initial model open to native Judge routing. */
 	allowJudgeModelRouting?: boolean;
 	judgedModelRoute?: JudgedModelRoute;
-	/** Exact-name `task.agentServiceTierOverrides` entry for this agent, applied after model resolution. */
+	/** The agent's tagged tier, else its exact-name `task.agentServiceTierOverrides` entry; applied after model resolution. */
 	serviceTierOverride?: ServiceTierInheritSettingValue;
 	/** Exact-name entry normalized to both child compaction threshold fields. */
 	compactionThresholdOverride?: CompactionThresholdPair;
@@ -552,9 +560,9 @@ export async function resolveEffectiveSubagentPolicy(
 	const agentServiceTierOverrides = validateAgentServiceTierOverrides(
 		cfgTaskAgentServiceTierOverrides.get(request.session.settings),
 	);
-	const serviceTierOverride = Object.hasOwn(agentServiceTierOverrides, agentName)
-		? agentServiceTierOverrides[agentName]
-		: undefined;
+	const serviceTierOverride =
+		agent.serviceTier ??
+		(Object.hasOwn(agentServiceTierOverrides, agentName) ? agentServiceTierOverrides[agentName] : undefined);
 	const compactionThresholdOverrides = validateAgentCompactionThresholdOverrides(
 		cfgTaskAgentCompactionThresholdOverrides.get(request.session.settings),
 	);
@@ -826,12 +834,16 @@ function buildExecutorOptions(
 		enableIrc: policy.enableIrc,
 		maxRuntimeMs: request.maxRuntimeMs,
 		restrictToolNames,
+		// The opt-in belongs to a restricted parent; plan mode restricting an
+		// unrestricted parent's child does not admit extension tools.
+		allowRestrictedExtensionTools: session.allowRestrictedExtensionTools,
 		keepAlive: request.keepAlive,
 		signal: request.signal,
 		eventBus: session.eventBus,
 		subagentEventBus: session.subagentEventBus,
 		onProgress: request.onProgress,
 		onToolResult: request.onToolResult,
+		onWakeJob: request.onWakeJob,
 		authStorage: session.authStorage,
 		modelRegistry: session.modelRegistry,
 		settings: session.settings,

@@ -466,7 +466,7 @@ function hostInfoLoadFailed(hostName: string, err: unknown): undefined {
 	return undefined;
 }
 
-/** The cached host info for `host` with its compat override applied, re-cached when the override changed it. */
+/** The cached host info for `host` with its compat override applied. */
 function cachedHostInfo(host: SSHConnectionTarget): SSHHostInfo | undefined {
 	const cached = hostInfoCache.get(host.name);
 	if (!cached) return undefined;
@@ -706,30 +706,9 @@ export async function getHostInfoForHost(host: SSHConnectionTarget): Promise<SSH
 	return cachedHostInfo(host) ?? (await loadHostInfoFromDisk(host));
 }
 
-/**
- * Synchronous, probe-free host info lookup for startup paths.
- *
- * Checks the in-memory cache, then falls back to a synchronous read of the
- * persisted host-info cache file. Never opens a connection or probes the
- * remote host — callers get `undefined` when nothing is cached yet.
- */
-export function getCachedHostInfoSync(host: SSHConnectionTarget): SSHHostInfo | undefined {
-	const cached = cachedHostInfo(host);
-	if (cached) return cached;
-	try {
-		return cachePersistedHostInfo(host, fs.readFileSync(getHostInfoPath(host.name), "utf-8"));
-	} catch (err) {
-		return hostInfoLoadFailed(host.name, err);
-	}
-}
-
 export async function ensureHostInfo(host: SSHConnectionTarget, signal?: AbortSignal): Promise<SSHHostInfo> {
-	const cached = hostInfoCache.get(host.name);
-	if (cached) {
-		const resolved = applyCompatOverride(host, cached);
-		hostInfoCache.set(host.name, resolved);
-		if (!shouldRefreshHostInfo(host, resolved)) return resolved;
-	}
+	const cached = cachedHostInfo(host);
+	if (cached && !shouldRefreshHostInfo(host, cached)) return cached;
 	const fromDisk = await loadHostInfoFromDisk(host);
 	if (fromDisk && !shouldRefreshHostInfo(host, fromDisk)) return fromDisk;
 	await ensureConnection(host, signal);
@@ -901,8 +880,4 @@ export async function closeAllConnections(): Promise<void> {
 
 export function getControlPathTemplate(): string {
 	return CONTROL_PATH;
-}
-
-export function getControlDir(): string {
-	return CONTROL_DIR;
 }

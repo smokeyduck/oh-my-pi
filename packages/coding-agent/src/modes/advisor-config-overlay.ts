@@ -12,7 +12,7 @@ import {
 	saveWatchdogConfigFile,
 } from "../advisor/config";
 import { cfgAdvisorSyncBacklog } from "../advisor/settings";
-import { resolveAdvisorRoleSelection } from "../config/model-resolver";
+import { resolveAdvisorRoleSelection, resolveModelOverride } from "../config/model-resolver";
 import type { Settings } from "../config/settings";
 import type { AgentSession } from "../session/agent-session";
 import { collapseSharedUsageReports } from "../session/usage-display";
@@ -60,6 +60,7 @@ export async function createAdvisorConfigOverlay(
 	const defaultAdvisorModel = resolveAdvisorRoleSelection(settings, session.modelRegistry.getAvailable())?.model;
 	const deps: AdvisorConfigDeps = {
 		getAvailableModels: () => session.modelRegistry.getAvailable(),
+		resolveModel: selector => resolveModelOverride([selector], session.modelRegistry, settings).model,
 		mruOrder: createModelBrowserSource(settings).mruOrder,
 		defaultToolNames: ADVISOR_DEFAULT_TOOL_NAMES,
 		externalEditor: text => {

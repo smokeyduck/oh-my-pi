@@ -6,16 +6,19 @@ import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { asGlobalFetch } from "./helpers/fetch-mock";
 import { LeanSessionKit } from "./helpers/sdk-lean-session";
+import { testModel } from "./helpers/t-model-3";
 
-const PNG_1X1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M8AAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+const PNG_1X1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+const QUESTION = "What word is written in the attached image? Reply with the word only, or say NO IMAGE.";
+const DESCRIPTION = "SECRET WORD: PINEAPPLE 42";
 
-function sseDone(): Response {
+function sseContent(text: string): Response {
 	const chunk = {
 		id: "gen-1",
 		object: "chat.completion.chunk",
 		created: 0,
 		model: "deepseek-v4-flash",
-		choices: [{ index: 0, delta: { content: "ok" }, finish_reason: "stop" }],
+		choices: [{ index: 0, delta: { content: text }, finish_reason: "stop" }],
 		usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
 	};
 	return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
@@ -55,7 +58,7 @@ describe("session image recovery", () => {
 				if (!knownTextOnly && body.includes(PNG_1X1)) {
 					return Response.json({ error: { message: "Unsupported media format" } }, { status: 400 });
 				}
-				return sseDone();
+				return sseContent("ok");
 			}),
 		);
 		const sessionManager = SessionManager.inMemory(kit.dir.path());
@@ -83,8 +86,52 @@ describe("session image recovery", () => {
 		// The session's own text replacement ran, not the wire's last-resort strip.
 		const request = requests.at(-1);
 		expect(request).toContain(knownTextOnly ? UNSUPPORTED_IMAGE_NOTE : REJECTED_IMAGE_NOTE);
+		expect(request).not.toContain("model does not support vision");
 		expect(request).not.toContain(PNG_1X1);
 		expect(JSON.stringify(sessionManager.buildSessionContext().messages)).toContain(PNG_1X1);
 		expect(session.agent.state.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "stop" });
+	});
+
+	it("describes current-turn and history prompt images for a text-only model", async () => {
+		const textOnly = testModel({ id: "coding-max" });
+		const vision = testModel({ id: "vision", input: ["text", "image"] });
+		await using kit = new LeanSessionKit("@pi-wire-described-images-", { keys: ["test"] });
+		vi.spyOn(kit.modelRegistry, "getAvailable").mockReturnValue([textOnly, vision]);
+		const bodies: string[] = [];
+		vi.spyOn(globalThis, "fetch").mockImplementation(
+			asGlobalFetch((_input, init) => {
+				const body = String(init?.body ?? "");
+				bodies.push(body);
+				// Admission may transcode the PNG before the vision request, so match on the vision model.
+				return sseContent(body.includes('"model":"vision"') ? DESCRIPTION : "ok");
+			}),
+		);
+
+		const session = await kit.start({
+			settings: Settings.isolated({
+				"compaction.enabled": false,
+				"images.describeForTextModels": true,
+				modelRoles: { vision: "test/vision" },
+			}),
+			model: textOnly,
+		});
+
+		await session.sendUserMessage([
+			{ type: "text", text: QUESTION },
+			{ type: "image", data: PNG_1X1, mimeType: "image/png" },
+		]);
+
+		const request = bodies.find(body => body.includes(QUESTION));
+		expect(request).toBeDefined();
+		expect(request).toContain(DESCRIPTION);
+		expect(request).not.toContain(UNSUPPORTED_IMAGE_NOTE);
+		expect(request).not.toContain(PNG_1X1);
+
+		await session.sendUserMessage("What number was written next to the word?");
+		const followUp = bodies.find(body => body.includes("What number was written next to the word?"));
+		expect(followUp).toBeDefined();
+		expect(followUp).toContain(DESCRIPTION);
+		expect(followUp).not.toContain(UNSUPPORTED_IMAGE_NOTE);
+		expect(followUp).not.toContain(PNG_1X1);
 	});
 });

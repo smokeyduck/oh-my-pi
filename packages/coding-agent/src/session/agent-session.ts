@@ -9204,7 +9204,9 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 	/** Override compaction only for the addressed conversation. */
 	setSessionCompactionSettings(sessionId: string, values: unknown): void {
-		if (this.isSessionTransitioning || sessionId !== this.sessionId) throw new Error("The session changed");
+		if (this.isSessionTransitioning || sessionId !== this.sessionManager.getSessionId()) {
+			throw new Error("The session changed");
+		}
 		this.#sessionCompactionSettings.patch(values);
 	}
 

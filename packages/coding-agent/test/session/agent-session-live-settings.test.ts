@@ -121,8 +121,15 @@ it("restores compaction preferences only in the transcript that owns them", asyn
 	try {
 		const current = await start(settings, manager);
 		live = current;
-		const first = current.sessionId;
+		const first = manager.getSessionId();
 		const file = current.sessionFile!;
+		const fresh = current.freshSession();
+		expect(fresh?.sessionId).not.toBe(first);
+		expect(() =>
+			current.setSessionCompactionSettings(current.sessionId, { "compaction.thresholdPercent": 80 }),
+		).toThrow("The session changed");
+		current.setSessionCompactionSettings(first, { "compaction.thresholdPercent": 80 });
+		expect(cfgCompactionThresholdPercent.get(settings)).toBe(80);
 		current.setSessionCompactionSettings(first, {
 			"compaction.thresholdPercent": ADAPTIVE_THRESHOLD_PERCENT,
 			"compaction.methodOrder": ["shake", "soft"],

@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { resolveThresholdTokens } from "@oh-my-pi/pi-agent-core/compaction";
+import { ADAPTIVE_THRESHOLD_PERCENT, resolveThresholdTokens } from "@oh-my-pi/pi-agent-core/compaction";
 import type { Model } from "@oh-my-pi/pi-ai";
 import { getProjectAgentDir } from "@oh-my-pi/pi-utils";
 import {
@@ -124,7 +124,7 @@ describe("compaction.modelThresholds", () => {
 		expect(resolve(createSubagentSettings(agent), deepseek)).toMatchObject({ baseWindowTokens: 120000 });
 	});
 
-	it("uses adaptive compaction by default only in Studio and still honors explicit thresholds", () => {
+	it("uses 20% as the Studio default independently of Core Auto and explicit thresholds", () => {
 		const model = terra(1_050_000);
 		const studio = process.env.WISA_STUDIO_DEFAULTS === "1";
 		expect(describePoint(Settings.isolated(), model)).toMatchObject({
@@ -132,6 +132,11 @@ describe("compaction.modelThresholds", () => {
 			basis: studio ? "20% of window" : "fixed",
 			source: "default",
 		});
+		const small = terra(200_000);
+		expect(describePoint(Settings.isolated(), small).tokens).toBe(studio ? 40_000 : 170_000);
+		const auto = Settings.isolated({ "compaction.thresholdPercent": ADAPTIVE_THRESHOLD_PERCENT });
+		expect(describePoint(auto, small).tokens).toBe(170_000);
+		expect(describePoint(auto, model).tokens).toBe(210_000);
 		expect(describePoint(Settings.isolated({ "compaction.thresholdPercent": -1 }), model).tokens).toBe(690_000);
 		expect(describePoint(Settings.isolated({ "compaction.thresholdPercent": 40 }), model).tokens).toBe(420_000);
 		const perModel = Settings.isolated({ "compaction.modelThresholds": { "openai/*": "35%" } });
@@ -140,9 +145,9 @@ describe("compaction.modelThresholds", () => {
 
 	it("scales the configured policy from a token entry instead of triggering at it", () => {
 		const cases: [Record<string, number>, number | string, number][] = [
-			[{}, 400_000, 340_000], // reserve policy: the base minus max(15%, 16384)
+			[{ "compaction.thresholdPercent": -1 }, 400_000, 340_000], // reserve policy: the base minus max(15%, 16384)
 			[{ "compaction.thresholdPercent": 80 }, 400_000, 320_000],
-			[{ "compaction.thresholdTokens": 40_000 }, 400_000, 340_000], // a global fixed trigger is not a scale
+			[{ "compaction.thresholdPercent": -1, "compaction.thresholdTokens": 40_000 }, 400_000, 340_000],
 			[{}, "50%", 525_000], // a percentage entry scales the real window
 			[{ "compaction.thresholdPercent": 80 }, "f400000", 400_000], // an `f` entry is the exact trigger
 		];
@@ -169,7 +174,7 @@ describe("compaction.modelThresholds", () => {
 	});
 
 	it("writes a point past the standard window only once confirmed, and rejects one past the largest window", () => {
-		const settings = Settings.isolated({ extendedContext: false });
+		const settings = Settings.isolated({ extendedContext: false, "compaction.thresholdPercent": -1 });
 		const model = terra(272_000, { cost: { longContext: { inputThreshold: 272_000 } } });
 		const set = (input: string, confirmed?: boolean) => setPoint(settings, model, input, { tiers, confirmed });
 		// The warning says when input reaches the premium tier.
@@ -203,7 +208,7 @@ describe("compaction.modelThresholds", () => {
 	});
 
 	it("plans where each kind of typed limit compacts, and nothing for input submit would reject", () => {
-		const settings = Settings.isolated({ extendedContext: false });
+		const settings = Settings.isolated({ extendedContext: false, "compaction.thresholdPercent": -1 });
 		const model = terra(272_000);
 		const plan = (input: string) => planPoint(settings, model, input, tiers);
 		const scaled = { kind: "scaled", tokens: 340_000, scaledFrom: 400_000, fromBase: true };

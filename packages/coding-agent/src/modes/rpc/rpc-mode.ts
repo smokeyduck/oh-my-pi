@@ -2654,7 +2654,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			// JSON.stringify drops undefined properties. Null is the protocol's
 			// explicit "clear the previous session title" value.
 			title: session.sessionName ?? null,
-			sessionId: session.sessionId,
+			sessionId: session.sessionManager.getSessionId(),
 			kind: session.sessionManager.getHeader()?.kind,
 		});
 	};

@@ -158,7 +158,7 @@ export const cfgCompactionMethodOrder = register({
 export const cfgCompactionThresholdPercent = register({
 	id: "compaction.thresholdPercent",
 	type: "number",
-	default: studioCompaction ? ADAPTIVE_THRESHOLD_PERCENT : -1,
+	default: studioCompaction ? 20 : -1,
 	ui: {
 		tab: "context",
 		group: "Compaction",

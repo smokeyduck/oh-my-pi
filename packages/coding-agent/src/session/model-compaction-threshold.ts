@@ -24,6 +24,7 @@ import {
 	cfgCompaction,
 	cfgCompactionModelThresholds,
 	cfgCompactionModelThresholdsEnabled,
+	cfgCompactionThresholdPercent,
 	cfgExtendedContext,
 } from "./context-settings";
 
@@ -48,10 +49,13 @@ export function describeModelCompactionPoint(scope: ScopeLike, model: Model): Mo
 	const settings = applyModelCompactionThreshold(configured, thresholds, model);
 	const contextWindow = model.contextWindow ?? 0;
 	const trigger = settings.enabled && contextWindow > 0 ? resolveTrigger(settings, contextWindow) : undefined;
+	const explicitThreshold =
+		configured.thresholdTokens > 0 ||
+		(configured.thresholdPercent > 0 && cfgCompactionThresholdPercent.isConfigured(scope));
 	return {
 		tokens: trigger?.tokens,
 		basis: trigger && formatBasis(trigger),
-		source: match?.key ?? (configured.thresholdTokens > 0 || configured.thresholdPercent > 0 ? "global" : "default"),
+		source: match?.key ?? (explicitThreshold ? "global" : "default"),
 		draft: match?.key === `${model.provider}/${model.id}` ? formatCompactionPointInput(match.threshold) : undefined,
 	};
 }

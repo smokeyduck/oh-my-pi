@@ -19,13 +19,14 @@ import type { VocalizerPlayer } from "@oh-my-pi/pi-coding-agent/tts/vocalizer";
 import { encodeWav } from "@oh-my-pi/pi-coding-agent/tts/wav";
 import { ShellSpeechOp } from "@oh-my-pi/pi-natives";
 
-test("Studio defaults to speech enabled without overriding a saved off setting", () => {
+test("Studio and standalone Core require opting in to automatic read-aloud", () => {
 	const script = `
 		import { Settings } from "./src/config/settings";
 		import { cfgSpeechEnabled } from "./src/tts/settings";
 		console.log(JSON.stringify([
 			cfgSpeechEnabled.get(Settings.isolated()),
 			cfgSpeechEnabled.get(Settings.isolated({ "speech.enabled": false })),
+			cfgSpeechEnabled.get(Settings.isolated({ "speech.enabled": true })),
 		]));
 	`;
 	for (const studio of [false, true]) {
@@ -34,7 +35,7 @@ test("Studio defaults to speech enabled without overriding a saved off setting",
 			env: { ...process.env, WISA_STUDIO_DEFAULTS: studio ? "1" : "0" },
 		});
 		expect(run.exitCode, run.stderr.toString()).toBe(0);
-		expect(JSON.parse(run.stdout.toString())).toEqual([studio, false]);
+		expect(JSON.parse(run.stdout.toString())).toEqual([false, false, true]);
 	}
 });
 

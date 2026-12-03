@@ -12,7 +12,7 @@
 - Add opt-in native Judge routing for subagents and a separate Obsidian vault for reviewed project knowledge.
 - Default Studio dictation to local Whisper Small with Vietnamese; cloud recognition requires an explicit cloud model.
 - Choose a language for each Studio voice capture without changing global dictation settings; the agent receives language context only with spoken messages.
-- Enable speech playback by default for new Studio profiles while respecting an explicit off setting.
+- Keep automatic read-aloud off unless enabled in Settings, including when the agent opens a question form.
 - Interactive WISA Studio tabs use Core's regular Computer approval policy and default to foreground input when needed. Explicit approvals still bind input to the reviewed target. Headless sessions do not inherit Studio's automatic foreground permission.
 - Default new Studio reasoning selections to High through the existing scoped-default environment. Native desktop selection previously discarded the registry default, and RPC exposes only the clamped selector, so a host-side hydration override could replace saved session choices. Preserve explicit settings, session selections, model capability clamps and non-Studio defaults without seeding a persistent pin.
 

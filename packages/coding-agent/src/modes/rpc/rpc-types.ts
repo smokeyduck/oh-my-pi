@@ -1457,6 +1457,10 @@ export interface RpcProviderInfo {
 	apiKeyLogin?: boolean;
 	/** True when the provider is disabled in settings. */
 	disabled: boolean;
+	/** Reason the auth policy blocks this provider, separately from user settings. */
+	pausedReason?: string;
+	/** Stored credentials can be removed even when the auth policy blocks their use. */
+	hasStoredCredentials?: boolean;
 	/** Base URL override, when configured. */
 	baseUrl?: string;
 	/** Number of models currently available from this provider. */

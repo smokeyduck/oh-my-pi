@@ -22,6 +22,8 @@
 - Guided goal interviews use `ask` forms when permitted, stop on cancellation, and preserve text questions for sessions without `ask`. RPC kickoff records carry command/initial metadata separately from model instructions so Studio can display a concise activation notice without leaking the internal prompt. This presentation gap was not covered by existing synthetic-prompt settings.
 - Pause automatic prompt-cache warming while the `ask` tool waits for user input. A subsequent model request can restart warming normally.
 - Stop inferring image input for custom OpenAI-compatible routes from fuzzy model ID matches on other providers. Explicit input settings and provider-reported modalities still take precedence.
+- Providers shut down by policy stay visible to desktop hosts while a stored credential can be removed. Their sign-in actions report the shutdown reason instead of treating them as unknown.
+
 ### Breaking Changes
 
 - `/slow` now toggles with no arguments and accepts `on` or `off`; `/session info` reports slow mode alongside the fast tier. The old `/slow status` argument is removed.

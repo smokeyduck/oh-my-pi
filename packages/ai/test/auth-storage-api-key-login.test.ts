@@ -5,6 +5,7 @@ import * as envApiKey from "@oh-my-pi/pi-ai/env-api-key";
 import { getOAuthProviders } from "@oh-my-pi/pi-ai/registry/oauth";
 import * as devinCliModule from "@oh-my-pi/pi-ai/registry/oauth/devin-cli";
 import { serializeAlibabaTokenPlanCredential } from "@oh-my-pi/pi-catalog/wire/alibaba-token-plan";
+import { mockFetch } from "./helpers/fetch-mock";
 import { diskAuthFixture } from "./helpers/uai1";
 
 function countCredentialRows(dbPath: string, provider: string): number {
@@ -193,6 +194,28 @@ describe("AuthStorage api-key login upsert", () => {
 		expect(stored.credential.key).toBe("same-deepseek-key");
 		expect(fixture.store.getApiKey("deepseek")).toBe("same-deepseek-key");
 		expect(await fixture.auth.keys.get("deepseek", "session-deepseek-relogin")).toBe("same-deepseek-key");
+	});
+
+	it("validates a MiniMax China pay-as-you-go key on the mainland Messages endpoint before storing it", async () => {
+		let request: Request | undefined;
+		let status = 401;
+		const key = "sk-test-minimax-cn";
+		const controller = {
+			onPrompt: async () => `  ${key}  `,
+			fetch: mockFetch((input, init) => {
+				request = new Request(input, init);
+				return Response.json({}, { status });
+			}),
+		};
+		await expect(fixture.auth.oauth.login("minimax-cn", controller)).rejects.toThrow();
+		expect(await fixture.auth.keys.get("minimax-cn")).toBeUndefined();
+		status = 200;
+		await fixture.auth.oauth.login("minimax-cn", controller);
+		expect(request?.url).toBe("https://api.minimax.cn/anthropic/v1/messages");
+		expect(request?.headers.get("x-api-key")).toBe(key);
+		expect(await request?.json()).toMatchObject({ model: "MiniMax-M4" });
+		expect(await fixture.auth.keys.get("minimax-cn")).toBe(key);
+		expect(await fixture.auth.keys.get("minimax-code-cn")).toBeUndefined();
 	});
 
 	it("offers Gemini API-key login and stores the pasted key for google", async () => {

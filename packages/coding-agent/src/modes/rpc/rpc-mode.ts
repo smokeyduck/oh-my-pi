@@ -17,7 +17,7 @@ import { type AgentTool, agentPauseGate, ThinkingLevel } from "@oh-my-pi/pi-agen
 import { ManualCompactionNoOpError } from "@oh-my-pi/pi-agent-core/compaction";
 import { type Api, type ImageContent, type Model, PASTE_CODE_LOGIN_PROVIDERS } from "@oh-my-pi/pi-ai";
 import { LoginCancelledError, OAuthError } from "@oh-my-pi/pi-ai/error";
-import { getOAuthProviders, isLoginListed } from "@oh-my-pi/pi-ai/oauth";
+import { getOAuthProviders, isLoginListed, providerPauseReason } from "@oh-my-pi/pi-ai/oauth";
 import { isSpeechApi, speechModelSupportsFormat, synthesizeSpeech } from "@oh-my-pi/pi-ai/speech";
 import { toolWireSchema } from "@oh-my-pi/pi-ai/utils/schema";
 import { routedModelsAreEqual } from "@oh-my-pi/pi-catalog/models";
@@ -4990,7 +4990,11 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			case "login": {
 				const knownProvider = getOAuthProviders().find(p => p.id === command.providerId);
 				if (!knownProvider) {
-					return error(id, "login", `Unknown login provider: ${command.providerId}`);
+					return error(
+						id,
+						"login",
+						providerPauseReason(command.providerId) ?? `Unknown login provider: ${command.providerId}`,
+					);
 				}
 				const uiCtx = new RpcExtensionUIContext(pendingExtensionRequests, output);
 				// A host that dismisses the authorization URL or a login prompt cancels
@@ -5114,7 +5118,11 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 				if (!apiKey) return error(id, "set_api_key", "apiKey must not be empty");
 				const knownProvider = getOAuthProviders().find(p => p.id === command.providerId);
 				if (!knownProvider) {
-					return error(id, "set_api_key", `Unknown login provider: ${command.providerId}`);
+					return error(
+						id,
+						"set_api_key",
+						providerPauseReason(command.providerId) ?? `Unknown login provider: ${command.providerId}`,
+					);
 				}
 				// Same row a prompted login would store, so logout, discovery and key
 				// resolution treat both the same way.

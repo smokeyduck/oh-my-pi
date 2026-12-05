@@ -5,7 +5,8 @@
 
 import { resolveUsedFraction, type UsageReport } from "@oh-my-pi/pi-ai";
 import { listProvidersWithEnvKey } from "@oh-my-pi/pi-ai/env-api-key";
-import { getOAuthProviders } from "@oh-my-pi/pi-ai/oauth";
+import { getOAuthProviders, providerPauseReason } from "@oh-my-pi/pi-ai/oauth";
+import { authPolicyFor } from "@oh-my-pi/pi-catalog/compat/auth";
 import { orderedSettings } from "../../config/all-settings";
 import { cfgDisabledProviders } from "../../config/model-settings";
 import { type AnySetting, lookup as lookupSetting } from "../../config/registry";
@@ -195,8 +196,10 @@ export function buildRpcProvidersResult(session: AgentSession): { providers: Rpc
 	const providerIds = new Set<string>([...modelCountByProvider.keys(), ...loginIds]);
 
 	// Also include providers that have stored credentials but no models yet.
+	const providersWithStoredCredentials = new Set<string>();
 	try {
-		for (const cred of authStorage.credentials.list()) {
+		for (const cred of authStorage.credentials.listForManagement()) {
+			providersWithStoredCredentials.add(cred.provider);
 			providerIds.add(cred.provider);
 		}
 	} catch {
@@ -207,6 +210,7 @@ export function buildRpcProvidersResult(session: AgentSession): { providers: Rpc
 
 	const providers: RpcProviderInfo[] = [];
 	for (const id of providerIds) {
+		const pausedReason = providerPauseReason(id);
 		const authenticated = authStorage.keys.source(id) !== undefined;
 		const identity = authenticated ? authStorage.oauth.identity(id, session.sessionId) : undefined;
 		const loginAvailable = loginIds.has(id);
@@ -221,13 +225,15 @@ export function buildRpcProvidersResult(session: AgentSession): { providers: Rpc
 
 		providers.push({
 			id,
-			name: loginNameById.get(id) ?? id,
+			name: loginNameById.get(id) ?? (pausedReason === undefined ? id : (authPolicyFor(id)?.name ?? id)),
 			authenticated,
 			authKind,
 			account: identity?.email ?? identity?.accountId,
 			loginAvailable,
 			apiKeyLogin,
 			disabled: disabledProviders.has(id),
+			...(pausedReason === undefined ? {} : { pausedReason }),
+			...(providersWithStoredCredentials.has(id) ? { hasStoredCredentials: true } : {}),
 			baseUrl: session.modelRegistry.getProviderBaseUrl(id),
 			modelCount: modelCountByProvider.get(id) ?? 0,
 		});

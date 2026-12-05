@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Sign in to MiniMax (China) with a standard API key, without using its separate Token Plan login.
+
 ## [19.4.4] - 2026-12-04
 
 ### Added

@@ -193,6 +193,7 @@ class RemoteCredentials
 			get: "callSync",
 			all: "callSync",
 			list: "callSync",
+			listForManagement: "callSync",
 			has: "callSync",
 			hasOAuth: "callSync",
 			hasSubscription: "callSync",

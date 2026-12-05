@@ -5,6 +5,10 @@ import { isRecord, readJsonl, TempDir } from "@oh-my-pi/pi-utils";
 const PROVIDER_FIXTURE = `
 export default function(pi) {
   globalThis.fetch = async () => { throw new Error("Offline fixture refuses network"); };
+  process.on("message", timestamp => {
+    Date.now = () => timestamp;
+    process.send(timestamp);
+  });
   // rpc-secret's login asks for a secret, which RPC login refuses; rpc-alias stores under rpc-ordinary.
   for (const [id, secret, storeCredentialsAs] of [["rpc-secret", true], ["rpc-ordinary", false], ["rpc-alias", false, "rpc-ordinary"]]) {
     pi.registerProvider(id, {
@@ -29,11 +33,12 @@ export default function(pi) {
 }
 `;
 
-describe("RPC set_api_key", () => {
-	it("signs in a secret-prompting provider, stores aliases under their credential, and rejects bad input without echoing the key", async () => {
+describe("RPC provider credentials", () => {
+	it("pastes keys, respects scheduled pauses, and removes only the selected provider's stored credentials", async () => {
 		await using temp = await TempDir.create("@rpc-set-api-key-");
 		const extensionPath = temp.join("providers.mjs");
 		await Bun.write(extensionPath, PROVIDER_FIXTURE);
+		let clockSet = Promise.withResolvers<number>();
 		const child = Bun.spawn(
 			[
 				process.execPath,
@@ -46,6 +51,7 @@ describe("RPC set_api_key", () => {
 				"anthropic",
 				"--model",
 				"claude-sonnet-4-5",
+				"--no-session",
 			],
 			{
 				cwd: temp.path(),
@@ -62,6 +68,7 @@ describe("RPC set_api_key", () => {
 				stdin: "pipe",
 				stdout: "pipe",
 				stderr: "pipe",
+				ipc: timestamp => clockSet.resolve(timestamp),
 				timeout: 20_000,
 			},
 		);
@@ -88,6 +95,11 @@ describe("RPC set_api_key", () => {
 			const resolver = Promise.withResolvers<Record<string, unknown>>();
 			waiting.set(id, resolver);
 			return resolver.promise;
+		};
+		const setClock = async (timestamp: number) => {
+			clockSet = Promise.withResolvers<number>();
+			child.send(timestamp);
+			await clockSet.promise;
 		};
 
 		const secretKey = "sk-live-secret-value-123";
@@ -133,6 +145,77 @@ describe("RPC set_api_key", () => {
 			expect(badType).toMatchObject({ success: false });
 			// A failure must never carry the secret back to the host.
 			expect(JSON.stringify([empty, unknown, badType])).not.toContain(secretKey);
+
+			// Don't rely on the runner's actual date or change the machine clock.
+			const yoloShutdown = Date.parse("2026-12-18T00:00:00Z");
+			const inceptionShutdown = Date.parse("2026-12-29T00:00:00Z");
+			await setClock(yoloShutdown - 1);
+			const before = await call("before-shutdown", { type: "get_providers" });
+			expect(before).toMatchObject({
+				success: true,
+				data: {
+					providers: expect.arrayContaining(
+						["minimax-cn", "yolo-auto", "inception"].map(id =>
+							expect.objectContaining({ id, loginAvailable: true, apiKeyLogin: true, authenticated: false }),
+						),
+					),
+				},
+			});
+			for (const providerId of ["minimax-cn", "yolo-auto", "inception"]) {
+				const saved = await call(`save-${providerId}`, { type: "set_api_key", providerId, apiKey: secretKey });
+				expect(saved).toMatchObject({ success: true, data: { providerId } });
+			}
+			const connected = await call("connected", { type: "get_providers" });
+			expect(connected).toMatchObject({
+				data: {
+					providers: expect.arrayContaining([
+						expect.objectContaining({ id: "minimax-cn", name: "MiniMax (China)", authenticated: true }),
+						expect.objectContaining({ id: "yolo-auto", authenticated: true }),
+						expect.objectContaining({ id: "inception", authenticated: true }),
+					]),
+					models: expect.arrayContaining([expect.objectContaining({ provider: "minimax-cn", id: "MiniMax-M4" })]),
+				},
+			});
+
+			for (const [providerId, timestamp, otherId] of [
+				["yolo-auto", yoloShutdown, "inception"],
+				["inception", inceptionShutdown, "minimax-cn"],
+			] as const) {
+				await setClock(timestamp);
+				const catalog = await call(`catalog-${providerId}`, { type: "get_providers" });
+				if (!isRecord(catalog.data) || !Array.isArray(catalog.data.providers) || !Array.isArray(catalog.data.models)) {
+					throw new Error(`Missing catalog: ${JSON.stringify(catalog)}`);
+				}
+				const paused = catalog.data.providers.find(row => row.id === providerId);
+				expect(paused).toMatchObject({
+					authenticated: false,
+					loginAvailable: false,
+					apiKeyLogin: false,
+					disabled: false,
+					pausedReason: expect.stringContaining("shut down"),
+					hasStoredCredentials: true,
+				});
+				expect(catalog.data.providers.find(row => row.id === otherId)).toMatchObject({ authenticated: true });
+				expect(catalog.data.models.some(model => model.provider === providerId)).toBe(false);
+				const rejected = await call(`reject-${providerId}`, { type: "set_api_key", providerId, apiKey: secretKey });
+				const rejectedLogin = await call(`login-${providerId}`, { type: "login", providerId });
+				for (const reply of [rejected, rejectedLogin]) {
+					expect(reply).toMatchObject({ success: false, error: paused.pausedReason });
+				}
+				const accounts = await call(`accounts-${providerId}`, { type: "get_logout_accounts", providerId });
+				if (!isRecord(accounts.data) || !Array.isArray(accounts.data.accounts)) {
+					throw new Error(`Missing account list: ${JSON.stringify(accounts)}`);
+				}
+				expect(accounts.data.accounts).toEqual([expect.objectContaining({ provider: providerId, active: false })]);
+				expect(JSON.stringify([catalog, rejected, rejectedLogin, accounts])).not.toContain(secretKey);
+				const credentialId = accounts.data.accounts[0].credentialId;
+				const wrongAccount = await call(`wrong-${providerId}`, { type: "logout", providerId: otherId, credentialId });
+				expect(wrongAccount).toMatchObject({ success: false });
+				const removed = await call(`logout-${providerId}`, { type: "logout", providerId, credentialId });
+				expect(removed).toMatchObject({ success: true });
+				const remaining = await call(`remaining-${providerId}`, { type: "get_logout_accounts", providerId });
+				expect(remaining).toMatchObject({ success: true, data: { accounts: [] } });
+			}
 		} finally {
 			child.stdin.end();
 			child.kill();

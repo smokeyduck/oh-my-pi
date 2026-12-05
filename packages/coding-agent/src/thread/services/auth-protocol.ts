@@ -166,6 +166,7 @@ export type AuthStorageProtocol = {
 	"credentials.get": RpcMethod<[provider: string], AuthCredential | undefined>;
 	"credentials.all": RpcMethod<[], AuthStorageData>;
 	"credentials.list": RpcMethod<[provider?: string], StoredAuthCredential[]>;
+	"credentials.listForManagement": RpcMethod<[provider?: string], StoredAuthCredential[]>;
 	"credentials.has": RpcMethod<[provider: string], boolean>;
 	"credentials.hasOAuth": RpcMethod<[provider: string], boolean>;
 	"credentials.hasSubscription": RpcMethod<[provider: string], boolean>;

@@ -1,4 +1,10 @@
 auth "minimax-cn" {
 	name "MiniMax (China)"
 	logo "minimax"
+	login "api-key" {
+		auth-url "https://platform.minimax.cn/user-center/basic-information/interface-key"
+		instructions "Create or copy a pay-as-you-go API key, not a subscription key"
+		prompt "Paste your MiniMax (China) API key" placeholder="sk-..."
+		validate "anthropic-messages" base-url="https://api.minimax.cn/anthropic" model="MiniMax-M4"
+	}
 }

@@ -954,9 +954,11 @@ export interface CredentialsApi {
 	 */
 	all(): AuthStorageData;
 	/**
-	 * List stored credential rows, optionally filtered by provider.
+	 * List stored credential rows that the provider's auth policy allows to be used.
 	 */
 	list(provider?: string): StoredAuthCredential[];
+	/** List stored rows for account management, including credentials of paused providers. Not for auth resolution. */
+	listForManagement(provider?: string): StoredAuthCredential[];
 	/**
 	 * Check if credentials exist for a provider in storage.
 	 */

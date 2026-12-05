@@ -625,25 +625,21 @@ export class CredentialPool implements CredentialsApi {
 	 * List stored credential rows, optionally filtered by provider.
 	 */
 	list(provider?: string): StoredAuthCredential[] {
-		if (provider !== undefined) {
-			return this.entries(provider).map(entry => ({
-				id: entry.id,
-				provider,
-				credential: entry.credential,
-				disabledCause: null,
-			}));
-		}
 		this.#syncPause();
+		return this.#listStored(this.#data, provider);
+	}
+
+	listForManagement(provider?: string): StoredAuthCredential[] {
+		return this.#listStored(this.#loaded, provider);
+	}
+
+	#listStored(pool: ReadonlyMap<string, StoredCredential[]>, provider?: string): StoredAuthCredential[] {
+		if (provider !== undefined) {
+			return (pool.get(provider) ?? []).map(({ id, credential }) => ({ id, provider, credential, disabledCause: null }));
+		}
 		const rows: StoredAuthCredential[] = [];
-		for (const [storedProvider, entries] of this.#data) {
-			for (const entry of entries) {
-				rows.push({
-					id: entry.id,
-					provider: storedProvider,
-					credential: entry.credential,
-					disabledCause: null,
-				});
-			}
+		for (const [provider, entries] of pool) {
+			for (const { id, credential } of entries) rows.push({ id, provider, credential, disabledCause: null });
 		}
 		return rows;
 	}
@@ -682,7 +678,8 @@ export class CredentialPool implements CredentialsApi {
 	 * Remove one stored credential for a provider.
 	 */
 	async removeById(provider: string, credentialId: number): Promise<boolean> {
-		const entries = this.entries(provider);
+		const entries = this.#loaded.get(provider);
+		if (!entries) return false;
 		const index = entries.findIndex(entry => entry.id === credentialId);
 		if (index === -1) return false;
 		const remainingEntries = entries.filter((_entry, entryIndex) => entryIndex !== index);

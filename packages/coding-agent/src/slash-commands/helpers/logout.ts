@@ -1,4 +1,4 @@
-import { getOAuthCredentialProvider } from "@oh-my-pi/pi-ai/oauth";
+import { getOAuthCredentialProvider, providerPauseReason } from "@oh-my-pi/pi-ai/oauth";
 import { authPolicyFor, providerAccessOff } from "@oh-my-pi/pi-catalog/compat/auth";
 import { connectedProviderName } from "../../modes/view-model/chrome/format";
 import type { AgentSession } from "../../session/agent-session";
@@ -139,7 +139,7 @@ export async function listLogoutAccounts(
 ): Promise<LogoutAccount[]> {
 	const provider = getOAuthCredentialProvider(loginProvider);
 	await authStorage.credentials.reload();
-	return toLogoutAccounts(provider, authStorage.credentials.list(provider), {
+	return toLogoutAccounts(provider, authStorage.credentials.listForManagement(provider), {
 		activeIdentity: authStorage.oauth.identity(provider, sessionId),
 		activeApiKey: authStorage.keys.source(provider)?.kind === "api_key",
 		loginProvider,
@@ -167,8 +167,9 @@ export async function logoutCredential(
 	const authStorage = modelRegistry.authStorage;
 	// Reload so an id stored by another process is found, not reported missing.
 	await authStorage.credentials.reload();
+	const paused = providerPauseReason(provider) !== undefined;
 	const { removed, signOutError } =
-		action === "sign-out-local"
+		action === "sign-out-local" || paused
 			? { removed: await authStorage.credentials.removeById(provider, credentialId), signOutError: undefined }
 			: await authStorage.oauth.signOut(provider, credentialId);
 	if (!removed) return { removed: false };
@@ -177,7 +178,8 @@ export async function logoutCredential(
 	// default all-provider `online-if-uncached` would reuse the fresh
 	// authoritative cache row and keep showing models the credential
 	// unlocked (#5780). Other providers are left untouched.
-	await modelRegistry.refreshProvider(provider, "online");
+	// A paused provider must not be contacted, even if it has unauthenticated discovery.
+	await modelRegistry.refreshProvider(provider, paused ? "offline" : "online");
 	await session.refreshScopedModels();
 	return {
 		removed: true,

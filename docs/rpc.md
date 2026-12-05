@@ -290,6 +290,13 @@ The bundled TypeScript `RpcClient.getMessages()` and Python `RpcClient.get_messa
 - `{ id?, type: "get_logout_accounts", providerId: string }` → `data: { accounts: LogoutAccount[] }`
 - `{ id?, type: "logout", providerId: string, credentialId: number }` → `data: { remainingSource?: string }`
 
+`get_providers` and `model_catalog_update` report `pausedReason` when an auth
+policy stops a provider, separately from `disabled` in user settings. Existing
+stored credentials keep such a provider listed (`hasStoredCredentials`) so a
+host can still offer local removal. `login` and `set_api_key` reject a paused
+provider with its reason. `logout` does not call a paused provider to revoke
+access.
+
 Login forwards ordinary OAuth input prompts only after the provider emits an
 authorization URL. Prompts marked `secret: true` are always rejected with a
 failed `login` response directing the user to the terminal UI; no ordinary

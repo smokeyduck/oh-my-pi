@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { applyRpcWriteLocalPaste } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-paste";
+import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
+import { applyRpcProtectPaste, applyRpcWriteLocalPaste } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-paste";
+import { SessionSecrets } from "@oh-my-pi/pi-coding-agent/secrets/session-secrets";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 
 /**
@@ -67,5 +69,49 @@ describe("applyRpcWriteLocalPaste", () => {
 			[first, second].map(result => fs.readFile(path.join(artifactsDir, "local", result.name), "utf8")),
 		);
 		expect(new Set(contents)).toEqual(new Set(["alpha", "beta"]));
+	});
+});
+
+describe("applyRpcProtectPaste", () => {
+	function sessionWithSecrets(mode: "auto" | "off") {
+		const settings = Settings.isolated({ "secrets.enabled": mode });
+		const secrets = new SessionSecrets(settings, artifactsDir, () => artifactsDir, artifactsDir);
+		const session = {
+			settings,
+			sessionId: "test-session",
+			get obfuscator() {
+				return secrets.obfuscator;
+			},
+			registerNamedSecret: secrets.register.bind(secrets),
+		} as unknown as AgentSession;
+		return { session, secrets };
+	}
+
+	const value = "Qxz7vp31Ct0Ur1gdHzFj24";
+	const clipboard = `TEST_API_TOKEN=${value}\nTEST_SECRET=${value}\nclient=studio`;
+
+	it("replaces duplicate values with the same session-only reference without changing surrounding text", async () => {
+		const { session, secrets } = sessionWithSecrets("auto");
+		const { text } = await applyRpcProtectPaste(session, session.sessionId, clipboard);
+		const match = /^TEST_API_TOKEN=(\$\$SECRET1_\w+(?::[ULCM])?\$\$)\nTEST_SECRET=\1\nclient=studio$/.exec(text);
+		expect(match).not.toBeNull();
+		expect(text).not.toContain(value);
+		expect(secrets.obfuscator?.deobfuscate(text)).toBe(clipboard);
+		const other = sessionWithSecrets("auto");
+		expect(other.secrets.obfuscator?.deobfuscate(text) ?? text).not.toContain(value);
+	});
+
+	it("keeps ordinary file names verbatim and respects explicit opt-out", async () => {
+		const { session } = sessionWithSecrets("auto");
+		const ordinary = "project-model-catalog.test.ts";
+		expect(await applyRpcProtectPaste(session, session.sessionId, ordinary)).toEqual({ text: ordinary });
+		const disabled = sessionWithSecrets("off").session;
+		expect(await applyRpcProtectPaste(disabled, disabled.sessionId, clipboard)).toEqual({ text: clipboard });
+	});
+
+	it("refuses a paste captured for a replaced session", async () => {
+		const { session, secrets } = sessionWithSecrets("auto");
+		await expect(applyRpcProtectPaste(session, "previous-session", clipboard)).rejects.toThrow("different session");
+		expect(secrets.obfuscator).toBeUndefined();
 	});
 });

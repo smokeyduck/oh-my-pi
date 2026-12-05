@@ -12,6 +12,9 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { isEexist } from "@oh-my-pi/pi-utils";
 import { resolveLocalRoot } from "../../internal-urls/local-protocol";
+import { detectPastedSecrets } from "../../secrets/detect";
+import { generateEphemeralSecretId } from "../../secrets/id";
+import { cfgSecretsEnabled, isSecretsPasteEnabled } from "../../secrets/settings";
 import type { AgentSession } from "../../session/agent-session";
 
 export interface RpcWriteLocalPasteResult {
@@ -42,4 +45,41 @@ export async function applyRpcWriteLocalPaste(
 			if (!isEexist(error)) throw error;
 		}
 	}
+}
+
+/** Protect clipboard text before the host puts it in a draft or saves a paste file. */
+export async function applyRpcProtectPaste(
+	session: AgentSession,
+	sessionId: string,
+	text: string,
+): Promise<{ text: string }> {
+	const assertSession = () => {
+		if (session.sessionId !== sessionId) throw new Error("The paste belongs to a different session");
+	};
+	assertSession();
+	if (!isSecretsPasteEnabled(cfgSecretsEnabled.get(session.settings))) return { text };
+	const spans = detectPastedSecrets(text);
+	if (spans.length === 0) return { text };
+	const activeIds = new Set(session.obfuscator?.getNamedSecrets().map(secret => secret.id));
+	const replacements = new Map<string, string>();
+	const parts: string[] = [];
+	let end = 0;
+	for (const span of spans) {
+		let placeholder = replacements.get(span.value);
+		if (placeholder === undefined) {
+			const active = session.obfuscator?.findNamedSecretIdByValue(span.value);
+			if (active) placeholder = session.obfuscator?.placeholderForNamedSecret(active);
+			if (placeholder === undefined) {
+				const id = generateEphemeralSecretId(activeIds);
+				({ placeholder } = await session.registerNamedSecret(id, span.value, { ephemeral: true }));
+				assertSession();
+				activeIds.add(id);
+			}
+			replacements.set(span.value, placeholder);
+		}
+		parts.push(text.slice(end, span.start), placeholder);
+		end = span.end;
+	}
+	parts.push(text.slice(end));
+	return { text: parts.join("") };
 }

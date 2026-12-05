@@ -1879,6 +1879,15 @@ export interface FollowUpParams {
 	voiceLanguage?: string;
 }
 
+export interface ProtectPasteParams {
+	sessionId: string;
+	text: string;
+}
+
+export interface ProtectPasteResult {
+	text: string;
+}
+
 export interface HostDictationStartParams {
 	/** Two-letter lowercase language code for this capture only. */
 	language?: string;
@@ -2329,6 +2338,7 @@ export interface RpcWireCommands {
 	prompt: { params: PromptParams; result: PromptAck };
 	steer: { params: SteerParams; result: undefined };
 	follow_up: { params: FollowUpParams; result: undefined };
+	protect_paste: { params: ProtectPasteParams; result: ProtectPasteResult };
 	host_dictation_start: { params: HostDictationStartParams; result: HostDictationStartResult };
 	remove_queued_message: { params: RemoveQueuedMessageParams; result: RemoveQueuedMessageResult };
 	promote_queued_message: { params: PromoteQueuedMessageParams; result: PromoteQueuedMessageResult };

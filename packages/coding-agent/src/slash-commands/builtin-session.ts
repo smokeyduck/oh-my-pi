@@ -4,6 +4,8 @@ import { numberedChipLabel } from "../atoms/format";
 import { isUnsafeSecretName } from "../secrets/detect";
 import { normalizeSecretId } from "../secrets/id";
 import { cfgSecretsEnabled, isSecretsPasteEnabled } from "../secrets/settings";
+import type { ExtensionUIContext } from "../extensibility/extensions";
+import { parseQueueShorthand } from "../modes/view-model/prompt/queue-input";
 import {
 	formatScheduledConfirmation,
 	formatScheduledList,
@@ -54,6 +56,8 @@ import { StatsNotice } from "../ui/overlays/panels/stats-notice";
 const SESSION_INPUT_HINT = "[info|delete|pin [account]|unpin]";
 const SESSION_USAGE = `Usage: /session ${SESSION_INPUT_HINT}`;
 const SECRETS_USAGE = "Usage: /secrets [list | add [name] | rm <name>]. Enter values only in the hidden prompt.";
+export const RPC_SECRETS_USAGE =
+	"Use /secrets, /secrets list, /secrets add, or /secrets rm. Enter values only in the hidden prompt.";
 const JOBS_USAGE = "Usage: /jobs [full|kill <id>|kill all]";
 const USAGE_USAGE = "Usage: /usage [show|reset [provider/credential-id|provider/active]]";
 const SCHEDULE_INPUT_HINT = "<2h30m|14:05|reset> <prompt>";
@@ -284,95 +288,197 @@ function renderJobsText(session: AgentSession, full: boolean): string {
 	return ["Background Jobs", `Running: ${tree.running.length}`, "", `${fence}text`, body, fence].join("\n");
 }
 
+interface SecretsUi {
+	input: (title: string, placeholder?: string) => Promise<string | undefined>;
+	selectForRemoval?: (ids: string[]) => Promise<string | undefined>;
+	confirm: (title: string, message: string) => Promise<boolean>;
+	report: (text: string) => void;
+	warn: (text: string) => void;
+	status: (text: string) => void;
+	formatEphemeral: (n: number) => string;
+	onChange?: () => void;
+	canContinue?: () => boolean;
+}
+
+async function runSecretsCommand(
+	session: AgentSession,
+	ui: SecretsUi,
+	action: "list" | "add" | "rm",
+	name?: string,
+): Promise<void> {
+	try {
+		if (action === "list") {
+			ui.report(await listSecrets(session, ui.formatEphemeral));
+			return;
+		}
+		if (action === "rm") {
+			const store = await session.userSecretStore;
+			if (ui.canContinue?.() === false) return;
+			let id: string | undefined;
+			if (name !== undefined) {
+				id = normalizeSecretId(name);
+				if (!id || isUnsafeSecretName(name, "")) {
+					ui.warn("Invalid or unsafe secret name.");
+					return;
+				}
+			} else {
+				const ids = store.listMeta().map(entry => entry.id);
+				if (ids.length === 0) {
+					ui.warn("No saved secrets to remove.");
+					return;
+				}
+				id = await ui.selectForRemoval?.(ids);
+				if (id === undefined || !ids.includes(id)) return;
+				if (!(await ui.confirm("Remove secret?", `Remove the saved secret @s:${id}?`))) return;
+			}
+			if (ui.canContinue?.() === false) return;
+			if (!store.delete(id)) {
+				ui.warn("Saved secret not found.");
+				return;
+			}
+			session.obfuscator?.removeNamedSecret(id);
+			ui.onChange?.();
+			ui.status(`Removed @s:${id}`);
+			return;
+		}
+
+		if (!isSecretsPasteEnabled(cfgSecretsEnabled.get(session.settings))) {
+			ui.warn("Secret protection is disabled. Change secrets.enabled to add a secret.");
+			return;
+		}
+		const rawName = name ?? (await ui.input("Name for the secret", "e.g. stripe-api-key"));
+		if (rawName === undefined) return;
+		const id = normalizeSecretId(rawName);
+		if (!id || isUnsafeSecretName(rawName, "")) {
+			ui.warn("Invalid or unsafe secret name.");
+			return;
+		}
+		const value = await ui.input("Secret value");
+		if (value === undefined) return;
+		if (!value) {
+			ui.warn("A secret value cannot be empty.");
+			return;
+		}
+		if (id === normalizeSecretId(value) || isUnsafeSecretName(rawName, value)) {
+			ui.warn("The name resembles a secret value. Choose a different name.");
+			return;
+		}
+		const store = await session.userSecretStore;
+		if (ui.canContinue?.() === false) return;
+		if (store.has(id) && store.get(id) !== value) {
+			if (!(await ui.confirm("Overwrite secret?", `Replace the saved value for @s:${id}?`))) return;
+		}
+		if (ui.canContinue?.() === false) return;
+		store.set(id, value);
+		ui.onChange?.();
+		try {
+			await session.registerNamedSecret(id, value);
+		} catch {
+			ui.warn("Secret saved, but it could not be activated in this session.");
+			return;
+		}
+		if (!store.encrypted) ui.warn("Saved in agent.db (OS keychain unavailable).");
+		ui.status(`Saved @s:${id}`);
+	} catch {
+		// Do not forward errors from credential/transport operations: they may contain user data.
+		if (ui.canContinue?.() !== false) ui.warn("Could not access saved secrets.");
+	}
+}
+
+async function listSecrets(session: AgentSession, formatEphemeral: (n: number) => string): Promise<string> {
+	const store = await session.userSecretStore;
+	const saved = store.listMeta().map(({ id }) => `  @s:${id}`);
+	const ephemeral = (session.obfuscator?.getNamedSecrets() ?? []).flatMap(({ ephemeral, n }) =>
+		ephemeral && n !== undefined ? [`  ${formatEphemeral(n)}`] : [],
+	);
+	const source = store.encrypted ? "OS keychain" : "agent.db (OS keychain unavailable)";
+	return [
+		`Storage: ${source}`,
+		"Saved secrets:",
+		...(saved.length ? saved : ["  None"]),
+		"Session-only secrets:",
+		...(ephemeral.length ? ephemeral : ["  None"]),
+	].join("\n");
+}
+
+/** The RPC grammar takes only literal verbs. Never forward a rejected argument. */
+export function classifyRpcSecretsInput(text: string): "list" | "add" | "rm" | "invalid" | undefined {
+	const input = text.trimStart();
+	const prefix = /^\/secrets(?=[:\s]|$)/i.exec(input);
+	if (prefix) {
+		const verb = input
+			.slice(prefix[0].length + 1)
+			.trim()
+			.toLowerCase();
+		if (!verb || verb === "list") return "list";
+		return verb === "add" || verb === "rm" ? verb : "invalid";
+	}
+	const queue = /^\/queue[:\s]/i.exec(input);
+	const queued = queue ? input.slice(queue[0].length) : parseQueueShorthand(input);
+	if (queued !== undefined && /^[^\S\r\n]*(?:(?:\d+|[A-Za-z]+)[.)][^\S\r\n]+)?\/secrets(?=[:\s]|$)/im.test(queued)) {
+		return "invalid";
+	}
+}
+
+export function handleSecretsRpc(
+	action: "list" | "add" | "rm",
+	session: AgentSession,
+	ui: Pick<ExtensionUIContext, "input" | "confirm" | "select" | "notify">,
+	report: (text: string) => void,
+	signal: AbortSignal,
+): Promise<void> {
+	const dialog = { signal, timeout: 120_000 };
+	const masked = { ...dialog, secret: true };
+	return runSecretsCommand(
+		session,
+		{
+			input: (title, placeholder) => ui.input(title, placeholder, masked),
+			selectForRemoval: ids => ui.select("Remove a saved secret", ids, dialog),
+			confirm: (title, message) => ui.confirm(title, message, dialog),
+			report: text => {
+				if (!signal.aborted) report(text);
+			},
+			warn: text => {
+				if (!signal.aborted) ui.notify(text, "warning");
+			},
+			status: text => {
+				if (!signal.aborted) ui.notify(text, "info");
+			},
+			formatEphemeral: n => `#${n}`,
+			canContinue: () => !signal.aborted,
+		},
+		action,
+	);
+}
+
 async function handleSecretsTui(command: ParsedSlashCommand, runtime: TuiSlashCommandRuntime): Promise<void> {
 	const { ctx } = runtime;
 	clearSubmittedText(runtime);
-	const [action, name, extra] = command.args.trim().split(/\s+/, 3);
+	const [action = "list", name, extra] = command.args.trim().split(/\s+/, 3).filter(Boolean);
 	if (
 		extra !== undefined ||
 		(action === "list" && name !== undefined) ||
 		(action === "rm" && name === undefined) ||
-		(action && action !== "list" && action !== "add" && action !== "rm")
+		(action !== "list" && action !== "add" && action !== "rm")
 	) {
 		ctx.showWarning(SECRETS_USAGE);
 		return;
 	}
 
-	try {
-		if (!action || action === "list") {
-			const store = await ctx.session.userSecretStore;
-			const saved = store.listMeta().map(({ id }) => `  @s:${id}`);
-			const lock = currentTheme().symbols.symbol("chip.secret");
-			const ephemeral = (ctx.session.obfuscator?.getNamedSecrets() ?? [])
-				.filter(entry => entry.ephemeral && entry.n !== undefined)
-				.map(({ n }) => `  ${numberedChipLabel(lock, n)}`);
-			const source = store.encrypted ? "OS keychain" : "agent.db (OS keychain unavailable)";
-			const text = [
-				`Storage: ${source}`,
-				"Saved secrets:",
-				...(saved.length ? saved : ["  None"]),
-				"Session-only secrets:",
-				...(ephemeral.length ? ephemeral : ["  None"]),
-			].join("\n");
-			ctx.showCommandReport({ title: "Secrets", body: () => reportTextView(text) });
-			return;
-		}
-
-		if (action === "rm") {
-			const id = normalizeSecretId(name!);
-			if (!id || isUnsafeSecretName(name!, "")) {
-				ctx.showWarning("Invalid or unsafe secret name.");
-				return;
-			}
-			const store = await ctx.session.userSecretStore;
-			if (!store.delete(id)) {
-				ctx.showWarning("Saved secret not found.");
-				return;
-			}
-			ctx.session.obfuscator?.removeNamedSecret(id);
-			ctx.invalidateSecretsAutocomplete();
-			ctx.showStatus(`Removed @s:${id}`);
-			return;
-		}
-
-		if (!isSecretsPasteEnabled(cfgSecretsEnabled.get(ctx.settings))) {
-			ctx.showWarning("Secret protection is disabled. Change secrets.enabled to add a secret.");
-			return;
-		}
-		const rawName = name ?? (await ctx.showHookInput("Name for the secret", "e.g. stripe-api-key", { secret: true }));
-		if (rawName === undefined) return;
-		const id = normalizeSecretId(rawName);
-		if (!id || isUnsafeSecretName(rawName, "")) {
-			ctx.showWarning("Invalid or unsafe secret name.");
-			return;
-		}
-		const value = await ctx.showHookInput("Secret value", undefined, { secret: true });
-		if (value === undefined) return;
-		if (!value) {
-			ctx.showWarning("A secret value cannot be empty.");
-			return;
-		}
-		if (id === normalizeSecretId(value) || isUnsafeSecretName(rawName, value)) {
-			ctx.showWarning("The name resembles a secret value. Choose a different name.");
-			return;
-		}
-		const store = await ctx.session.userSecretStore;
-		if (store.has(id) && store.get(id) !== value) {
-			if (!(await ctx.showHookConfirm("Overwrite secret?", `Replace the saved value for @s:${id}?`))) return;
-		}
-		store.set(id, value);
-		ctx.invalidateSecretsAutocomplete();
-		try {
-			await ctx.session.registerNamedSecret(id, value);
-		} catch {
-			ctx.showWarning("Secret saved, but it could not be activated in this session.");
-			return;
-		}
-		if (!store.encrypted) ctx.showWarning("Saved in agent.db (OS keychain unavailable).");
-		ctx.showStatus(`Saved @s:${id}`);
-	} catch {
-		ctx.showWarning("Could not access saved secrets.");
-	}
+	await runSecretsCommand(
+		ctx.session,
+		{
+			input: (title, placeholder) => ctx.showHookInput(title, placeholder, { secret: true }),
+			confirm: (title, message) => ctx.showHookConfirm(title, message),
+			report: text => ctx.showCommandReport({ title: "Secrets", body: () => reportTextView(text) }),
+			warn: text => ctx.showWarning(text),
+			status: text => ctx.showStatus(text),
+			formatEphemeral: n => numberedChipLabel(currentTheme().symbols.symbol("chip.secret"), n),
+			onChange: () => ctx.invalidateSecretsAutocomplete(),
+		},
+		action,
+		name,
+	);
 }
 
 export const BUILTIN_SESSION_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> = [
@@ -387,6 +493,20 @@ export const BUILTIN_SESSION_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> = [
 		}),
 		subcommandOptional: true,
 		allowArgs: true,
+		handle: async (command, runtime) => {
+			const action = classifyRpcSecretsInput(command.text);
+			if (action !== "list") {
+				return usage(
+					action === "invalid" ? RPC_SECRETS_USAGE : "Adding or removing secrets requires an interactive client.",
+					runtime,
+				);
+			}
+			try {
+				await runtime.output(await listSecrets(runtime.session, n => `#${n}`));
+			} catch {
+				return usage("Could not access saved secrets.", runtime);
+			}
+		},
 		handleTui: handleSecretsTui,
 	},
 	{

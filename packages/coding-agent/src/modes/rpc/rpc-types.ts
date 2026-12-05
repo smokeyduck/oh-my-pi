@@ -573,6 +573,7 @@ export type RpcCommand =
 	// is allocated agent-side so multiple GUI windows on one session can never
 	// collide (the TUI counter is per-input-controller and can).
 	| { id?: string; type: "write_local_paste"; content: string }
+	| { id?: string; type: "protect_paste"; sessionId: string; text: string }
 
 	// Foreign session import (Claude/Codex → a fresh OMP session copy; the
 	// source data is never modified). `foreignId` is the `id` from
@@ -2789,6 +2790,7 @@ export type RpcResponse =
 			success: true;
 			data: { name: string; url: string };
 	  }
+	| { id?: string; type: "response"; command: "protect_paste"; success: true; data: { text: string } }
 
 	// Foreign sessions
 	| {
@@ -3064,7 +3066,13 @@ export type RpcResponse =
 			success: true;
 			data: { terminals: RpcTerminalInfo[] };
 	  }
-	| { id?: string; type: "response"; command: "terminal_shells"; success: true; data: { shells: TerminalShellProfile[] } }
+	| {
+			id?: string;
+			type: "response";
+			command: "terminal_shells";
+			success: true;
+			data: { shells: TerminalShellProfile[] };
+	  }
 	| { id?: string; type: "response"; command: "terminal_snapshot"; success: true; data: RpcTerminalSnapshot }
 	| {
 			id?: string;

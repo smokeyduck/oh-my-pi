@@ -1,17 +1,22 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, vi } from "bun:test";
 import type { StreamFn } from "@oh-my-pi/pi-agent-core";
 import { type Context, type Model, type SimpleStreamOptions, streamSimple } from "@oh-my-pi/pi-ai";
+import { resetClaudeCacheKeepaliveForTesting } from "@oh-my-pi/pi-ai/providers/anthropic-cache-keepalive";
 import { configureProviderStoreResponses } from "@oh-my-pi/pi-ai/providers/openai-responses-state";
 import type { FetchImpl } from "@oh-my-pi/pi-ai/types";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
 import { bindEffects } from "@oh-my-pi/pi-coding-agent/config/registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { cfgProvidersMuseCodeStoreResponses } from "@oh-my-pi/pi-coding-agent/session/settings";
+import {
+	cfgProvidersAnthropicCacheKeepalive,
+	cfgProvidersMuseCodeStoreResponses,
+} from "@oh-my-pi/pi-coding-agent/session/settings";
 import {
 	createSettingsAwareStreamFn,
 	resolveWebsocketPreference,
 } from "@oh-my-pi/pi-coding-agent/session/settings-stream-fn";
+import { withEnv } from "./helpers/Ucodingagen4";
 
 /** Settings whose global (persisted) layer holds `storeResponses`; a runtime override would outrank the env var. */
 function persistedStore(value: boolean | undefined): Settings {
@@ -307,6 +312,104 @@ describe("createSettingsAwareStreamFn", () => {
 		const send = captureOptions(enabled ? { "providers.anthropic.serverSideFallback": true } : {}, disabled);
 		const options = send({ apiKey: "k", ...(caller ? { fallbacks: [{ model: caller }] } : {}) }, model);
 		expect(options?.fallbacks).toEqual(expected ? [{ model: expected }] : undefined);
+	});
+
+	it("stops Anthropic cache touches immediately and ignores responses from before the opt-out", async () => {
+		await withEnv({ ANTHROPIC_BASE_URL: undefined, CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: undefined }, async () => {
+			vi.useFakeTimers();
+			try {
+				const model = getBundledModel("anthropic", "claude-sonnet-4-6");
+				if (!model) throw new Error("Expected bundled Sonnet model");
+				const context: Context = {
+					messages: [{ role: "user", content: "Hi", timestamp: 0 }],
+					tools: [{ name: "lookup", description: "Lookup", parameters: { type: "object", properties: {} } }],
+				};
+				const sse = [
+					{ type: "message_start", message: { id: "msg_1", usage: { input_tokens: 10, output_tokens: 1 } } },
+					{ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+					{ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } },
+					{ type: "content_block_stop", index: 0 },
+					{ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
+					{ type: "message_stop" },
+				]
+					.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+					.join("");
+				const settings = Settings.isolated();
+				const unrelated = Settings.isolated({ "providers.anthropic.cacheKeepalive": true });
+				cfgProvidersAnthropicCacheKeepalive.set(settings, true);
+				const stream = createSettingsAwareStreamFn(settings);
+				const beginLate = Promise.withResolvers<void>();
+				const releaseLate = Promise.withResolvers<void>();
+				const touches: string[] = [];
+				const releaseTouch = Promise.withResolvers<void>();
+				let touchSignal: AbortSignal | null | undefined;
+				const beta = new Map<string, string | null>();
+				const options = (sessionId: string, requestId: string): SimpleStreamOptions => ({
+					sessionId,
+					apiKey: "sk-ant-oat01-test",
+					fetch: async (input, init) => {
+						if (String(input).endsWith("/v1/messages/cache_touch")) {
+							touches.push(requestId);
+							if (requestId === "armed") {
+								touchSignal = init?.signal;
+								await releaseTouch.promise;
+							}
+							return Response.json({});
+						}
+						beta.set(requestId, new Headers(init?.headers).get("anthropic-beta"));
+						if (requestId === "late") {
+							beginLate.resolve();
+							await releaseLate.promise;
+						}
+						return new Response(sse, {
+							headers: {
+								"content-type": "text/event-stream",
+								"request-id": requestId,
+								"anthropic-cache-keepalive": "active",
+							},
+						});
+					},
+				});
+				async function tick(): Promise<void> {
+					vi.advanceTimersByTime(30_000);
+					for (let i = 0; i < 10; i++) await Promise.resolve();
+				}
+				for (const [wrapped, id, request] of [
+					[stream, "primary", "armed"],
+					[createSettingsAwareStreamFn(unrelated), "unrelated", "peer"],
+				] as const) {
+					const response = (await wrapped(model, context, options(id, request))).result();
+					const result = await response;
+					expect(result.errorMessage).toBeUndefined();
+					expect(result.stopReason).toBe("stop");
+				}
+				await tick();
+				expect(touches.sort()).toEqual(["armed", "peer"]);
+				const late = (await stream(model, context, options("advisor", "late"))).result();
+				await Promise.race([
+					beginLate.promise,
+					late.then(result => {
+						throw new Error(`Late request ended before fetch: ${result.errorMessage ?? result.stopReason}`);
+					}),
+				]);
+				cfgProvidersAnthropicCacheKeepalive.set(settings, false);
+				expect(touchSignal?.aborted).toBe(true);
+				releaseTouch.resolve();
+				await (await stream(model, context, options("primary", "off"))).result();
+				expect(beta.get("off")).not.toContain("cache-keepalive-2026-09-03");
+				await tick();
+				expect(touches.sort()).toEqual(["armed", "peer", "peer"]);
+				cfgProvidersAnthropicCacheKeepalive.set(settings, true);
+				releaseLate.resolve();
+				expect((await late).stopReason).toBe("stop");
+				await (await stream(model, context, options("primary", "fresh"))).result();
+				await tick();
+				expect(touches.sort()).toEqual(["armed", "fresh", "peer", "peer", "peer"]);
+			} finally {
+				resetClaudeCacheKeepaliveForTesting();
+				vi.useRealTimers();
+			}
+		});
 	});
 
 	describe("providers.muse-code.storeResponses (opt-in)", () => {

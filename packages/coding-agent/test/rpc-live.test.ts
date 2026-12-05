@@ -7,6 +7,7 @@ import type { LiveSessionControllerOptions } from "@oh-my-pi/pi-coding-agent/liv
 import { RpcLiveBridge, type RpcLiveSession } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-live";
 import type { RpcLiveFrame } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-types";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
+import { PowerAssertion } from "@oh-my-pi/pi-natives";
 import { readLines, removeWithRetries } from "@oh-my-pi/pi-utils";
 
 class FakeLiveSession implements RpcLiveSession {
@@ -34,10 +35,12 @@ class FakeLiveSession implements RpcLiveSession {
 	}
 }
 
-function harness(levelsIntervalMs = 40) {
+function harness(levelsIntervalMs = 40, sleepPrevention: "off" | "idle" | "display" = "off") {
 	const frames: RpcLiveFrame[] = [];
 	const sessions: FakeLiveSession[] = [];
-	const agentSession = { settings: Settings.isolated({ "live.voice": "sol" }) } as unknown as AgentSession;
+	const agentSession = {
+		settings: Settings.isolated({ "live.voice": "sol", "live.sleepPrevention": sleepPrevention }),
+	} as unknown as AgentSession;
 	const bridge = new RpcLiveBridge(
 		agentSession,
 		frame => frames.push(frame),
@@ -59,22 +62,33 @@ async function startedBridge(levelsIntervalMs?: number) {
 	return { ...h, live: h.sessions[0]! };
 }
 
+function watchPowerAssertion() {
+	const release = vi.fn();
+	const acquire = vi.spyOn(PowerAssertion, "start").mockImplementation(() => ({ stop: release }) as never);
+	return { acquire, release };
+}
+
 describe("RpcLiveBridge", () => {
 	test("start forwards options and callbacks as live frames; end is emitted once", async () => {
-		const { bridge, frames, sessions } = harness();
+		const { acquire, release } = watchPowerAssertion();
+		const { bridge, frames, sessions } = harness(40, "display");
 		const starting = bridge.start({ voice: " cove ", instructions: "Hi {{firstName}}" });
 		const live = sessions[0]!;
 		expect(live.options.voice).toBe("cove");
 		expect(live.options.instructions).toBe("Hi {{firstName}}");
 		live.started.resolve();
 		expect(await starting).toEqual({ voice: "cove" });
+		expect(acquire).toHaveBeenCalledTimes(1);
+		expect(release).not.toHaveBeenCalled();
 
 		live.options.callbacks.onTranscript(undefined);
 		live.options.callbacks.onTranscript({ role: "assistant", turn: 2, text: "Sure", final: false });
 		live.options.callbacks.onPhase("speaking");
 		live.options.callbacks.onTerminal(new Error("socket closed"));
+		expect(release).toHaveBeenCalledTimes(1);
 		live.options.callbacks.onTerminal();
 		await bridge.stop();
+		expect(release).toHaveBeenCalledTimes(1);
 		expect(frames).toEqual([
 			{ type: "live_phase", phase: "connecting" },
 			{ type: "live_transcript", role: "assistant", turn: 2, text: "Sure", final: false },
@@ -102,6 +116,43 @@ describe("RpcLiveBridge", () => {
 	});
 
 	test.each([
+		["off", undefined],
+		["idle", false],
+		["display", true],
+	] as const)("%s honors sleep prevention only after connection and until explicit stop", async (mode, display) => {
+		const { acquire, release } = watchPowerAssertion();
+		const { bridge, sessions } = harness(40, mode);
+		const starting = bridge.start({ sdpOffer: "v=0 offer" });
+		const live = sessions[0]!;
+		live.sdpAnswer = "v=0 answer";
+		expect(acquire).not.toHaveBeenCalled();
+		live.started.resolve();
+		await starting;
+		if (display === undefined) {
+			expect(acquire).not.toHaveBeenCalled();
+		} else {
+			expect(acquire).toHaveBeenCalledTimes(1);
+			expect(acquire).toHaveBeenCalledWith({ reason: "omp live call", idle: true, display });
+		}
+		expect(release).not.toHaveBeenCalled();
+		const stopping = bridge.stop();
+		const count = mode === "off" ? 0 : 1;
+		expect(release).toHaveBeenCalledTimes(count);
+		await stopping;
+		expect(release).toHaveBeenCalledTimes(count);
+	});
+
+	test("stopping during startup does not acquire an assertion when the start settles", async () => {
+		const { acquire } = watchPowerAssertion();
+		const { bridge, sessions } = harness(40, "idle");
+		const starting = bridge.start();
+		const stopping = bridge.stop();
+		sessions[0]!.started.resolve();
+		await Promise.all([starting, stopping]);
+		expect(acquire).not.toHaveBeenCalled();
+	});
+
+	test.each([
 		["a failed start", undefined, (live: FakeLiveSession) => live.started.reject(new Error("no auth")), "no auth"],
 		[
 			"an sdpOffer session that ends before its answer",
@@ -110,10 +161,12 @@ describe("RpcLiveBridge", () => {
 			"stopped before its SDP answer",
 		],
 	])("%s rejects and releases the slot", async (_name, sdpOffer, settle, error) => {
-		const { bridge, frames, sessions } = harness();
+		const { acquire } = watchPowerAssertion();
+		const { bridge, frames, sessions } = harness(40, "idle");
 		const starting = bridge.start(sdpOffer ? { sdpOffer } : undefined);
 		settle(sessions[0]!);
 		await expect(starting).rejects.toThrow(error);
+		expect(acquire).not.toHaveBeenCalled();
 		expect(bridge.active).toBe(false);
 		expect(frames.at(-1)).toEqual({ type: "live_end" });
 	});
@@ -135,6 +188,7 @@ describe("RpcLiveBridge", () => {
 
 	afterEach(() => {
 		vi.useRealTimers();
+		vi.restoreAllMocks();
 	});
 
 	test("levels are throttled: bursts coalesce and the latest value is delivered", async () => {

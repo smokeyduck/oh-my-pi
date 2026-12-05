@@ -2003,6 +2003,11 @@ class NegotiateProtocolResult:
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
+class ProtectPasteResult:
+    text: str
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
 class HostDictationStartResult:
     state: Literal["preparing", "recording", "transcribing", "idle"]
 
@@ -3829,6 +3834,13 @@ def parse_negotiate_protocol_result(value: object, path: str = "NegotiateProtoco
     )
 
 
+def parse_protect_paste_result(value: object, path: str = "ProtectPasteResult") -> ProtectPasteResult:
+    payload = expect_object(value, path)
+    return ProtectPasteResult(
+        text=required(payload, "text", decode_str, path),
+    )
+
+
 def parse_host_dictation_start_result(value: object, path: str = "HostDictationStartResult") -> HostDictationStartResult:
     payload = expect_object(value, path)
     return HostDictationStartResult(
@@ -4055,6 +4067,13 @@ class WireClient:
         if voice_language is not None:
             params["voiceLanguage"] = voice_language
         self._command("follow_up", params)
+
+    def protect_paste(self, session_id: str, text: str) -> ProtectPasteResult:
+        """Protect pasted secrets for the current session before inserting clipboard text into a draft."""
+        params: dict[str, object] = {}
+        params["sessionId"] = session_id
+        params["text"] = text
+        return parse_protect_paste_result(self._command("protect_paste", params), "protect_paste")
 
     def host_dictation_start(self, language: str | None = None) -> HostDictationStartResult:
         """Start dictation from host microphone audio."""
@@ -4964,6 +4983,7 @@ __all__ = [
     "PromptError",
     "PromptResultEvent",
     "PromptStatus",
+    "ProtectPasteResult",
     "PythonExecutionMessage",
     "QueueMode",
     "QueueUpdateEvent",
@@ -5178,6 +5198,7 @@ __all__ = [
     "parse_prompt_cache_warming",
     "parse_prompt_error",
     "parse_prompt_result_event",
+    "parse_protect_paste_result",
     "parse_python_execution_message",
     "parse_queue_update_event",
     "parse_queued_message",

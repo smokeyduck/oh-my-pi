@@ -1702,6 +1702,7 @@ const streamAnthropicOnce = (
 				// Claude Code keeps only subscriber 1-hour caches alive, per session.
 				cacheKeepalive =
 					options?.anthropicCacheKeepalive === true &&
+					!options.anthropicCacheKeepaliveSignal?.aborted &&
 					options.sessionId !== undefined &&
 					claudeCodeTurn?.requestClass === "main" &&
 					extendedCacheTtl &&
@@ -2185,7 +2186,7 @@ const streamAnthropicOnce = (
 					}
 					const { response, requestId } = streamResponse;
 					// A live keepalive record replaces the session's last; any other answer ends it.
-					if (cacheKeepalive && options?.sessionId) {
+					if (cacheKeepalive && options?.sessionId && !options.anthropicCacheKeepaliveSignal?.aborted) {
 						const keepaliveSession = options.sessionId;
 						if (
 							requestId &&
@@ -2193,12 +2194,16 @@ const streamAnthropicOnce = (
 							response.headers.get(CACHE_KEEPALIVE_HEADER) === "active"
 						) {
 							const touchClient = client;
-							armClaudeCacheKeepalive(keepaliveSession, requestId, signal =>
-								touchClient.post(
-									CACHE_TOUCH_PATH,
-									{ request_id: requestId },
-									{ headers: { "anthropic-beta": cacheTouchBetas }, signal, maxRetries: 0 },
-								),
+							armClaudeCacheKeepalive(
+								keepaliveSession,
+								requestId,
+								signal =>
+									touchClient.post(
+										CACHE_TOUCH_PATH,
+										{ request_id: requestId },
+										{ headers: { "anthropic-beta": cacheTouchBetas }, signal, maxRetries: 0 },
+									),
+								options.anthropicCacheKeepaliveSignal,
 							);
 						} else {
 							stopClaudeCacheKeepalive(keepaliveSession);

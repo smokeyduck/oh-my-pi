@@ -851,6 +851,8 @@ export interface StreamOptions {
 	 * after the last touch rather than an hour after the last request.
 	 */
 	anthropicCacheKeepalive?: boolean;
+	/** @internal Opt-out for this keepalive record, independent of the chat request's abort signal. */
+	anthropicCacheKeepaliveSignal?: AbortSignal;
 	/**
 	 * Prompt-cache pre-warm (Anthropic Messages only). The provider builds the
 	 * request exactly as it would otherwise (same `onPayload` hooks, auth, and

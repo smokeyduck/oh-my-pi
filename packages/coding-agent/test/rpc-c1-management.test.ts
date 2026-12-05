@@ -8,6 +8,7 @@ import * as marketplaceModule from "@oh-my-pi/pi-coding-agent/extensibility/plug
 import { MarketplaceManager } from "@oh-my-pi/pi-coding-agent/extensibility/plugins/marketplace";
 import * as mcpClient from "@oh-my-pi/pi-coding-agent/mcp/client";
 import { MCPManager } from "@oh-my-pi/pi-coding-agent/mcp/manager";
+import { serializeMcpReload } from "@oh-my-pi/pi-coding-agent/mcp/reload";
 import { applyRpcMcpAction, applyRpcPluginEnabled } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-actions";
 import { buildRpcMcpServersResult } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-domains";
 import { applyRpcMarketplaceAction } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-marketplace";
@@ -19,7 +20,6 @@ import {
 	type RpcMcpOAuthUi,
 	RpcMcpReauthBusyError,
 	resetRpcMcpOAuthStateForTests,
-	serializeMcpReload,
 } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-mcp-extra";
 import {
 	dispatchRpcInputFrame,
@@ -85,6 +85,7 @@ function stubSession(overrides?: { refreshMCPTools?: AgentSession["refreshMCPToo
 		sessionManager: { getCwd: () => tmpRoot },
 		modelRegistry: { authStorage: undefined },
 		settings: { get: () => undefined },
+		reloadMCPServers: async () => undefined,
 		refreshMCPTools: overrides?.refreshMCPTools ?? vi.fn(async () => {}),
 		setMCPPromptCommands: vi.fn(),
 	} as unknown as AgentSession;
@@ -242,8 +243,7 @@ describe("applyRpcMcpReauth dialogs", () => {
 			sessionManager: { getCwd: () => tmpRoot },
 			modelRegistry: { authStorage },
 			settings: { get: () => undefined },
-			refreshMCPTools: vi.fn(async () => {}),
-			setMCPPromptCommands: vi.fn(),
+			reloadMCPServers: async () => undefined,
 		} as unknown as AgentSession;
 		return { session, exchanged, realFetch };
 	}
@@ -334,14 +334,15 @@ describe("applyRpcMcpReauth dialogs", () => {
 
 describe("serializeMcpReload", () => {
 	it("runs shared-manager mutations one at a time and recovers after rejection", async () => {
+		const manager = new MCPManager(tmpRoot);
 		const firstGate = Promise.withResolvers<void>();
 		const events: string[] = [];
-		const first = serializeMcpReload(async () => {
+		const first = serializeMcpReload(manager, async () => {
 			events.push("first:start");
 			await firstGate.promise;
 			events.push("first:end");
 		});
-		const second = serializeMcpReload(async () => {
+		const second = serializeMcpReload(manager, async () => {
 			events.push("second:start");
 		});
 
@@ -352,11 +353,11 @@ describe("serializeMcpReload", () => {
 		expect(events).toEqual(["first:start", "first:end", "second:start"]);
 
 		await expect(
-			serializeMcpReload(async () => {
+			serializeMcpReload(manager, async () => {
 				throw new Error("reload failed");
 			}),
 		).rejects.toThrow("reload failed");
-		await expect(serializeMcpReload(async () => "next")).resolves.toBe("next");
+		await expect(serializeMcpReload(manager, async () => "next")).resolves.toBe("next");
 	});
 });
 
@@ -370,8 +371,7 @@ describe("applyRpcMcpAdd", () => {
 
 	it("writes the config (colon-namespaced name) and returns the refreshed server row", async () => {
 		const { projectPath } = spyMcpConfigPaths();
-		const refreshMCPTools = vi.fn(async () => {});
-		const session = stubSession({ refreshMCPTools });
+		const session = stubSession();
 
 		const result = await applyRpcMcpAdd(
 			session,
@@ -393,8 +393,6 @@ describe("applyRpcMcpAdd", () => {
 			command: "acme-mcp",
 			authState: "none",
 		});
-		// The reload finish ran (no manager in tests → refresh with empty tools).
-		expect(refreshMCPTools).toHaveBeenCalledWith([]);
 		// The config file holds the raw entry (validateServerName allows ":").
 		const written = JSON.parse(fs.readFileSync(projectPath, "utf-8"));
 		expect(written.mcpServers["acme:tools"]).toMatchObject({ type: "stdio", command: "acme-mcp", args: ["--serve"] });
@@ -459,8 +457,9 @@ describe("buildRpcMcpServersResult C1 fields", () => {
 			getLastConnectError: () => "Maintenance window proof",
 			getTools: () => [],
 		} as unknown as MCPManager);
-		await expect(applyRpcMcpAction(stubSession({ refreshMCPTools }), "remote", "reconnect"))
-			.rejects.toThrow('Failed to reconnect to "remote": Maintenance window proof');
+		await expect(applyRpcMcpAction(stubSession({ refreshMCPTools }), "remote", "reconnect")).rejects.toThrow(
+			'Failed to reconnect to "remote": Maintenance window proof',
+		);
 		expect(refreshMCPTools).toHaveBeenCalledWith([]);
 	});
 });

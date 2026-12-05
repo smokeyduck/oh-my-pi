@@ -8362,6 +8362,25 @@ func (v *NegotiateProtocolResult) decodeFrom(raw map[string]json.RawMessage) err
 	return nil
 }
 
+type ProtectPasteResult struct {
+	Text string `json:"text"`
+}
+
+func (v *ProtectPasteResult) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "ProtectPasteResult", v.decodeFrom)
+}
+
+func (v *ProtectPasteResult) decodeFrom(raw map[string]json.RawMessage) error {
+	var out ProtectPasteResult
+	d := fieldDecoder{raw: raw, owner: "ProtectPasteResult"}
+	d.required("text", &out.Text)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
 type HostDictationStartResult struct {
 	State HostDictationStartResultState `json:"state"`
 }
@@ -9155,6 +9174,19 @@ type FollowUpCommand struct {
 // FollowUp sends "follow_up": Queue a follow-up message.
 func (c Commands) FollowUp(ctx context.Context, p FollowUpCommand) error {
 	return c.call(ctx, "follow_up", p, 0, nil)
+}
+
+// ProtectPasteCommand holds the parameters of "protect_paste".
+type ProtectPasteCommand struct {
+	SessionID string `json:"sessionId"`
+	Text      string `json:"text"`
+}
+
+// ProtectPaste sends "protect_paste": Protect pasted secrets for the current session before inserting clipboard text into a draft.
+func (c Commands) ProtectPaste(ctx context.Context, p ProtectPasteCommand) (ProtectPasteResult, error) {
+	var out ProtectPasteResult
+	err := c.call(ctx, "protect_paste", p, 0, &out)
+	return out, err
 }
 
 // HostDictationStartCommand holds the parameters of "host_dictation_start".

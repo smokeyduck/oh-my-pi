@@ -8,9 +8,16 @@ import { listProvidersWithEnvKey } from "@oh-my-pi/pi-ai/env-api-key";
 import { getOAuthProviders } from "@oh-my-pi/pi-ai/oauth";
 import { orderedSettings } from "../../config/all-settings";
 import { cfgDisabledProviders } from "../../config/model-settings";
-import { lookup as lookupSetting } from "../../config/registry";
-import type { Settings } from "../../config/settings";
+import { type AnySetting, lookup as lookupSetting } from "../../config/registry";
+import type { SettingProvenanceDetails, Settings } from "../../config/settings";
 import { SETTING_TABS, TAB_GROUPS } from "../../config/settings-defs";
+import {
+	cfgLspLocalBinaries,
+	cfgLspProjectConfig,
+	cfgLspWorkspaceDiagnostics,
+	cfgOperatorLspSources,
+	cfgOperatorLspWorkspaceDiagnostics,
+} from "../../lsp/settings";
 import type { AgentSession } from "../../session/agent-session";
 import { SETTINGS_PAGES } from "../../ui/overlays/settings/pages";
 import type {
@@ -97,6 +104,29 @@ export async function buildRpcUsageResult(session: AgentSession): Promise<RpcUsa
 // Settings
 // ============================================================================
 
+/** RPC reports the values the LSP runtime uses, not project overrides it ignores. */
+export function readRpcSetting(
+	settings: Settings,
+	setting: AnySetting,
+): { value: unknown; provenance: SettingProvenanceDetails } {
+	const provenance = settings.getProvenanceDetails(setting);
+	let value: boolean;
+	switch (setting) {
+		case cfgLspProjectConfig:
+			value = cfgOperatorLspSources.get(settings).projectConfig;
+			break;
+		case cfgLspLocalBinaries:
+			value = cfgOperatorLspSources.get(settings).localBinaries;
+			break;
+		case cfgLspWorkspaceDiagnostics:
+			value = cfgOperatorLspWorkspaceDiagnostics.get(settings);
+			break;
+		default:
+			return { value: setting.get(settings), provenance };
+	}
+	return { value, provenance: { ...provenance, layers: provenance.layers.filter(layer => layer !== "project") } };
+}
+
 /** Project the registry into a GUI-consumable settings schema. */
 export function buildRpcSettingsSchema(settings: Settings): RpcSettingsSchemaResult {
 	const entries: RpcSettingEntry[] = [];
@@ -116,8 +146,7 @@ export function buildRpcSettingsSchema(settings: Settings): RpcSettingsSchemaRes
 		entries.push({
 			path: setting.id,
 			type: setting.type as RpcSettingEntry["type"],
-			value: setting.get(settings),
-			provenance: settings.getProvenanceDetails(setting),
+			...readRpcSetting(settings, setting),
 			default: setting.default,
 			label: ui?.label ?? setting.id,
 			description: ui?.description,

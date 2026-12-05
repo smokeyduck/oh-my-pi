@@ -54,6 +54,17 @@
 				"clientOmit": []
 			},
 			{
+				"name": "protect_paste",
+				"doc": "Protect pasted secrets for the current session before inserting clipboard text into a draft.",
+				"params": "ProtectPasteParams",
+				"result": "ProtectPasteResult",
+				"nullable": false,
+				"unwrap": null,
+				"timeoutMs": null,
+				"completion": null,
+				"clientOmit": []
+			},
+			{
 				"name": "host_dictation_start",
 				"doc": "Start dictation from host microphone audio.",
 				"params": "HostDictationStartParams",
@@ -7283,6 +7294,32 @@
 			},
 			"required": [
 				"message"
+			]
+		},
+		"ProtectPasteParams": {
+			"type": "object",
+			"properties": {
+				"sessionId": {
+					"type": "string"
+				},
+				"text": {
+					"type": "string"
+				}
+			},
+			"required": [
+				"sessionId",
+				"text"
+			]
+		},
+		"ProtectPasteResult": {
+			"type": "object",
+			"properties": {
+				"text": {
+					"type": "string"
+				}
+			},
+			"required": [
+				"text"
 			]
 		},
 		"HostDictationStartParams": {

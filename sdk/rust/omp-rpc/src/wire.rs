@@ -5772,6 +5772,18 @@ pub struct FollowUpParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProtectPasteParams {
+	#[serde(rename = "sessionId")]
+	pub session_id: String,
+	pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProtectPasteResult {
+	pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HostDictationStartParams {
 	/// Two-letter lowercase language code for this capture only.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -7217,6 +7229,24 @@ impl Command for FollowUpCommand {
 	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
 		let _ = data;
 		Ok(())
+	}
+}
+
+/// Protect pasted secrets for the current session before inserting clipboard text into a draft.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProtectPasteCommand {
+	#[serde(rename = "sessionId")]
+	pub session_id: String,
+	pub text: String,
+}
+
+impl Command for ProtectPasteCommand {
+	const NAME: &'static str = "protect_paste";
+	const TIMEOUT_MS: Option<u64> = None;
+	type Output = ProtectPasteResult;
+
+	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+		serde_json::from_value::<ProtectPasteResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
 	}
 }
 

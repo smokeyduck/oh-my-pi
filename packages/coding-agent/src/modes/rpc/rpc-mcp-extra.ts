@@ -40,8 +40,6 @@ import { addMCPServer, readMCPConfigFile, updateMCPServer } from "../../mcp/conf
 import { lookupMcpOAuthCredentialForServer, removeManagedMcpOAuthCredential } from "../../mcp/oauth-credentials";
 import { MCPOAuthFlow, type MCPStoredOAuthCredential, mcpOAuthCredentialId } from "../../mcp/oauth-flow";
 import type { MCPAuthConfig, MCPServerConfig, MCPServerConnection } from "../../mcp/types";
-import { cfgMcpEnableProjectConfig } from "../../mcp/settings";
-import { cfgBrowserEnabled } from "../../tools/browser/settings";
 import type { AgentSession } from "../../session/agent-session";
 import { buildRpcMcpServersResult } from "./rpc-domains";
 import type {
@@ -108,52 +106,6 @@ export function rpcMcpInputToServerConfig(input: RpcMcpServerInput): MCPServerCo
 	}
 }
 
-/**
- * Module-level serialization chain for shared-MCPManager mutations initiated
- * by RPC management commands. `mcp_reauth` is background-dispatched, so its
- * reload finish can otherwise interleave with mcp_add/mcp_action: connections
- * resolving after a concurrent disconnectAll are dropped unclosed
- * (manager.ts connect guard), and overlapping discoveries double-connect.
- * Only runtime-manager mutation is serialized — config-file writes and the
- * browser OAuth flow stay outside — so mcp_reauth_cancel can still overtake an
- * in-flight login.
- */
-let mcpReloadChain: Promise<void> = Promise.resolve();
-
-/** Run `reload` after every previously chained manager mutation settles. The chain itself never rejects. */
-export function serializeMcpReload<T>(reload: () => Promise<T>): Promise<T> {
-	const result = mcpReloadChain.then(reload, reload);
-	mcpReloadChain = result.then(
-		() => undefined,
-		() => undefined,
-	);
-	return result;
-}
-
-/**
- * The reloadServers-equivalent finish every MCP mutation ends in, mirrored
- * from rpc-actions.ts (`mcp_action` remove): full disconnect, prompt-command
- * reset, rediscovery with the startup settings-derived filters, then a runtime
- * tool rebind.
- */
-async function reloadRpcMcpServers(session: AgentSession): Promise<void> {
-	await serializeMcpReload(async () => {
-		const manager = MCPManager.owned();
-		if (manager) {
-			await manager.disconnectAll();
-			// Prompt enrichment is asynchronous. Clear commands before rediscovery so
-			// removed/disabled servers cannot leave stale `/server:prompt` entries.
-			session.setMCPPromptCommands([]);
-			await manager.discoverAndConnect({
-				enableProjectConfig: cfgMcpEnableProjectConfig.get(session.settings),
-				filterExa: true,
-				filterBrowser: cfgBrowserEnabled.get(session.settings),
-			});
-		}
-		await session.refreshMCPTools(manager?.getTools() ?? []);
-	});
-}
-
 // ============================================================================
 // mcp_add
 // ============================================================================
@@ -180,7 +132,7 @@ export async function applyRpcMcpAdd(
 	// The serialized full reload is the only shared-manager mutation here.
 	// A targeted connect immediately before disconnectAll was redundant and
 	// could itself race a background reauth reload.
-	await reloadRpcMcpServers(session);
+	await session.reloadMCPServers();
 
 	const { servers } = await buildRpcMcpServersResult(session);
 	const server = servers.find(entry => entry.name === name);
@@ -865,7 +817,7 @@ async function runRpcMcpReauth(
 	}
 
 	// Same reload finish as mcp_add.
-	await reloadRpcMcpServers(session);
+	await session.reloadMCPServers();
 	return { ok: true };
 }
 

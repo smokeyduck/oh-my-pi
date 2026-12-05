@@ -264,7 +264,11 @@ import skillfulNoticePrompt from "../prompts/system/skillful-notice.md" with { t
 import titleCardPrompt from "../prompts/system/title-card.md" with { type: "text" };
 import titleForkPrompt from "../prompts/system/title-fork.md" with { type: "text" };
 import vibeModeActivePrompt from "../prompts/system/vibe-mode-active.md" with { type: "text" };
-import { deobfuscateToolArguments, obfuscateProviderContext, obfuscateToolArguments } from "../secrets/message-transform";
+import {
+	deobfuscateToolArguments,
+	obfuscateProviderContext,
+	obfuscateToolArguments,
+} from "../secrets/message-transform";
 import { obfuscateProviderError, obfuscateProviderStream, obfuscateRawSseEvent } from "../secrets/provider-stream";
 import type { SecretObfuscator } from "../secrets/obfuscator";
 import { stripPendingSecretPlaceholderSuffix } from "../secrets/placeholder";
@@ -4205,7 +4209,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		if (!atom && this.#secrets.enabled) {
 			this.emitNotice(
 				"warning",
-				`Unknown secret @s:${id} — add it with /secrets add ${id} or omp secrets add ${id}`,
+				`Unknown secret @s:${id} — run /secrets add and enter the name in the hidden prompt, or run omp secrets add ${id}`,
 			);
 		}
 		return atom;

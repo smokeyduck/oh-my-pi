@@ -9,6 +9,18 @@ export interface MCPReloadHost {
 	refreshMCPTools(mcpTools: CustomTool[]): Promise<void>;
 }
 
+const managerMutations = new WeakMap<MCPManager, Promise<unknown>>();
+
+/** Queue live connection changes per manager; config writes and OAuth happen outside the queue. */
+export function serializeMcpReload<T>(manager: MCPManager, mutate: () => Promise<T>): Promise<T> {
+	const next = (managerMutations.get(manager) ?? Promise.resolve()).then(mutate, mutate);
+	managerMutations.set(
+		manager,
+		next.catch(() => {}),
+	);
+	return next;
+}
+
 /**
  * Reconnect every configured server of `manager` and rebind `host`'s MCP tools, so
  * config edits (and a cwd the manager was re-pointed at) take effect without a restart.

@@ -74,7 +74,6 @@ export default function(pi) {
 	);
 }
 
-
 function childEnv(temp: TempDir): Record<string, string | undefined> {
 	return {
 		PATH: Bun.env.PATH,
@@ -351,6 +350,101 @@ function rpcClient(child: Child, onUiRequest: (frame: Frame) => object | undefin
 }
 
 describe("RPC extension UI over a live process", () => {
+	it("keeps secrets management local and round-trips only masked values through UI", async () => {
+		await using temp = await TempDir.create("@rpc-secrets-");
+		const child = await spawnRuntime(
+			temp,
+			`pi => {
+			pi.on("input", (event, ctx) => {
+				ctx.ui.notify(event.text);
+				throw new Error("Secrets input must not reach hooks");
+			});
+		}`,
+		);
+		const id = "release-api";
+		const first = "synthetic-first-private-value";
+		const second = "synthetic-second-private-value";
+		const inlineValue = "synthetic-inline-private-value";
+		let value = first;
+		let confirm = true;
+		const notices = new Map<string, PromiseWithResolvers<void>>();
+		function awaitNotice(message: string): Promise<void> {
+			const waiter = Promise.withResolvers<void>();
+			notices.set(message, waiter);
+			return waiter.promise;
+		}
+		const client = rpcClient(child, frame => {
+			if (frame.method === "input") {
+				return { value: frame.title === "Name for the secret" ? id : value };
+			}
+			if (frame.method === "confirm") {
+				if (!confirm) notices.get("declined")?.resolve();
+				return { confirmed: confirm };
+			}
+			if (frame.method === "select") return { value: id };
+			if (frame.method === "notify" && typeof frame.message === "string") notices.get(frame.message)?.resolve();
+		});
+		try {
+			for (const [type, message] of [
+				["prompt", `/secrets:add ${inlineValue}`],
+				["prompt", `=>\n1. Other text\n3. /secrets:add ${inlineValue}`],
+				["steer", `/secrets ${inlineValue}`],
+				["follow_up", `/secrets ${inlineValue}`],
+				["abort_and_prompt", `/secrets ${inlineValue}`],
+			] as const) {
+				const reply = await client.request({ type, message, id: `reject-${type}-${message.length}` });
+				expect(reply).toMatchObject({ success: false });
+			}
+			const saved = awaitNotice(`Saved @s:${id}`);
+			expect(await client.request({ type: "prompt", id: "add", message: "/secrets add" })).toMatchObject({
+				success: true,
+				data: { agentInvoked: false },
+			});
+			await saved;
+			value = second;
+			confirm = false;
+			const declined = awaitNotice("declined");
+			await client.request({ type: "prompt", id: "overwrite", message: "/secrets add" });
+			await declined;
+			// The decline response is written before the next request is read by Core.
+			value = first;
+			const savedAgain = awaitNotice(`Saved @s:${id}`);
+			await client.request({ type: "prompt", id: "add-existing", message: "/secrets add" });
+			await savedAgain;
+			expect(await client.request({ type: "prompt", id: "list", message: "/secrets list" })).toMatchObject({
+				success: true,
+				data: { agentInvoked: false },
+			});
+			confirm = true;
+			const removed = awaitNotice(`Removed @s:${id}`);
+			await client.request({ type: "prompt", id: "rm", message: "/secrets rm" });
+			await removed;
+			const transcript = await client.request({ type: "get_messages", id: "transcript" });
+			expect(transcript).toMatchObject({ success: true, data: { messages: [] } });
+			const frames = client.frames;
+			const dialogFrames = frames.filter(frame => frame.type === "extension_ui_request");
+			expect(dialogFrames.filter(frame => frame.method === "input")).toEqual(
+				Array.from({ length: 3 }).flatMap(() => [
+					expect.objectContaining({ title: "Name for the secret", secret: true }),
+					expect.objectContaining({ title: "Secret value", secret: true }),
+				]),
+			);
+			expect(dialogFrames.filter(frame => frame.method === "confirm").map(frame => frame.title)).toEqual([
+				"Overwrite secret?",
+				"Remove secret?",
+			]);
+			expect(dialogFrames).toContainEqual(expect.objectContaining({ method: "select", options: [id] }));
+			expect(frames).toContainEqual(
+				expect.objectContaining({ type: "command_output", text: expect.stringContaining(`@s:${id}`) }),
+			);
+			const output = JSON.stringify(frames);
+			for (const secret of [first, second, inlineValue]) expect(output).not.toContain(secret);
+			expect(frames.some(frame => frame.type === "agent_start")).toBe(false);
+		} finally {
+			await client.close();
+		}
+	}, 15_000);
+
 	it("keeps extension dialogs headless while tool selections round-trip", async () => {
 		await using temp = await TempDir.create("@rpc-headless-tool-ui-");
 		const child = await spawnRuntime(
@@ -1417,15 +1511,17 @@ describe("RPC ask dialog", () => {
 		expect(onTimeout).not.toHaveBeenCalled();
 	});
 
-	it.each([false, true])("keeps ask dialogs working with host speech ownership set to %s", async hostOwnsSpeech => {
-		await using temp = await TempDir.create("@rpc-ask-host-speech-");
-		const extensionPath = temp.join("scripted-ask.ts");
-		const marker = temp.join("core-speech-started");
-		await Promise.all([
-			Bun.write(temp.join("agent", "config.yml"), "speech:\n  enabled: true\n"),
-			Bun.write(
-				extensionPath,
-				`${scriptedAskProvider}
+	it.each([false, true])(
+		"keeps ask dialogs working with host speech ownership set to %s",
+		async hostOwnsSpeech => {
+			await using temp = await TempDir.create("@rpc-ask-host-speech-");
+			const extensionPath = temp.join("scripted-ask.ts");
+			const marker = temp.join("core-speech-started");
+			await Promise.all([
+				Bun.write(temp.join("agent", "config.yml"), "speech:\n  enabled: true\n"),
+				Bun.write(
+					extensionPath,
+					`${scriptedAskProvider}
 import * as fs from "node:fs";
 import { ttsClient } from ${JSON.stringify(path.join(SRC, "tts/tts-client.ts"))};
 ttsClient.synthesizeStream = () => {
@@ -1436,53 +1532,59 @@ ttsClient.synthesize = async model => model === "phonon-31m"
 	? { pcm: new Float32Array([0, 0.5, -0.5]), sampleRate: 24000 }
 	: null;
 `,
-			),
-		]);
-		const child = Bun.spawn(
-			[process.execPath, CLI, "--trusted-extension", extensionPath, "--mode", "rpc-ui", "--no-session"],
-			{
-				cwd: temp.path(),
-				env: { ...childEnv(temp), WISA_STUDIO_HOST_SPEECH: hostOwnsSpeech ? "1" : undefined },
-				stdin: "pipe",
-				stdout: "pipe",
-				stderr: "pipe",
-				timeout: 15_000,
-			},
-		);
-		const client = rpcClient(child, frame => (frame.method === "form" ? { data: { db: "pg" } } : undefined));
-		try {
-			expect(
-				await client.request({ type: "set_model", id: "model", provider: "scripted", modelId: "ask" }),
-			).toMatchObject({ success: true });
-			await client.request(
+				),
+			]);
+			const child = Bun.spawn(
+				[process.execPath, CLI, "--trusted-extension", extensionPath, "--mode", "rpc-ui", "--no-session"],
 				{
-					type: "prompt",
-					id: "typed",
-					message: JSON.stringify({ html: '<form><p>Which database?</p><input name="db" type="text"></form>' }),
+					cwd: temp.path(),
+					env: { ...childEnv(temp), WISA_STUDIO_HOST_SPEECH: hostOwnsSpeech ? "1" : undefined },
+					stdin: "pipe",
+					stdout: "pipe",
+					stderr: "pipe",
+					timeout: 15_000,
 				},
-				"prompt_result",
 			);
-			expect(client.frames.find(frame => frame.type === "tool_execution_end" && frame.toolName === "ask")).toMatchObject({
-				result: { details: { answers: [{ name: "db", answer: "pg" }] } },
-			});
-			expect(await Bun.file(marker).exists()).toBe(!hostOwnsSpeech);
-			if (hostOwnsSpeech) {
+			const client = rpcClient(child, frame => (frame.method === "form" ? { data: { db: "pg" } } : undefined));
+			try {
 				expect(
-					await client.request({ type: "get_settings", id: "settings", paths: ["speech.enabled"] }),
-				).toMatchObject({ data: { values: { "speech.enabled": true } } });
-				const wav = encodeWav(new Float32Array([0, 0.5, -0.5]), 24_000);
-				expect(await client.request({ type: "synthesize_speech", id: "legacy", text: "English" })).toMatchObject({
-					success: true,
-					data: { audioBase64: Buffer.from(wav).toString("base64"), mimeType: "audio/wav" },
+					await client.request({ type: "set_model", id: "model", provider: "scripted", modelId: "ask" }),
+				).toMatchObject({ success: true });
+				await client.request(
+					{
+						type: "prompt",
+						id: "typed",
+						message: JSON.stringify({ html: '<form><p>Which database?</p><input name="db" type="text"></form>' }),
+					},
+					"prompt_result",
+				);
+				expect(
+					client.frames.find(frame => frame.type === "tool_execution_end" && frame.toolName === "ask"),
+				).toMatchObject({
+					result: { details: { answers: [{ name: "db", answer: "pg" }] } },
 				});
-				expect(
-					await client.request({ type: "synthesize_speech", id: "local-vi", text: "Chào", language: "vi" }),
-				).toMatchObject({ success: false, code: "tts_unsupported_language" });
+				expect(await Bun.file(marker).exists()).toBe(!hostOwnsSpeech);
+				if (hostOwnsSpeech) {
+					expect(
+						await client.request({ type: "get_settings", id: "settings", paths: ["speech.enabled"] }),
+					).toMatchObject({ data: { values: { "speech.enabled": true } } });
+					const wav = encodeWav(new Float32Array([0, 0.5, -0.5]), 24_000);
+					expect(await client.request({ type: "synthesize_speech", id: "legacy", text: "English" })).toMatchObject(
+						{
+							success: true,
+							data: { audioBase64: Buffer.from(wav).toString("base64"), mimeType: "audio/wav" },
+						},
+					);
+					expect(
+						await client.request({ type: "synthesize_speech", id: "local-vi", text: "Chào", language: "vi" }),
+					).toMatchObject({ success: false, code: "tts_unsupported_language" });
+				}
+			} finally {
+				await client.close();
 			}
-		} finally {
-			await client.close();
-		}
-	}, 20_000);
+		},
+		20_000,
+	);
 
 	it("uses only the trusted primary cloud speech model and surfaces provider errors", async () => {
 		await using temp = await TempDir.create("@rpc-cloud-speech-");
@@ -1643,7 +1745,11 @@ ttsClient.synthesize = async model => model === "phonon-31m"
 					await send({ type: "extension_ui_response", id: frame.id, cancelled: true });
 				} else if (frame.type === "extension_ui_request" && frame.method === "form") {
 					formRequests.push(frame);
-					await send({ type: "extension_ui_response", id: frame.id, ...(Array.isArray(frame.sections) ? { formData: { db: "sqlite" } } : { data: { db: "pg" } }) });
+					await send({
+						type: "extension_ui_response",
+						id: frame.id,
+						...(Array.isArray(frame.sections) ? { formData: { db: "sqlite" } } : { data: { db: "pg" } }),
+					});
 				} else if (frame.type === "tool_execution_end" && frame.toolName === "ask") {
 					toolResults.push(frame.result);
 				} else if (frame.type === "prompt_result" && frame.id === "default-form") {

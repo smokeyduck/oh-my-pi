@@ -6,7 +6,6 @@ import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { MCPManager } from "@oh-my-pi/pi-coding-agent/mcp";
 import { RpcPlanApprovalController } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-plan";
 import {
 	applyRpcAbortCompaction,
@@ -251,9 +250,6 @@ describe("RpcPlanApprovalController", () => {
 
 describe("applyRpcReloadPlugins", () => {
 	it("returns post-reload counts and hands the rebuilt command list to the frame callback", async () => {
-		// The MCP branch mirrors applyRpcMcpAction's tested steps; pin it off so
-		// the contract here is the reload pipeline, not the process-global manager.
-		vi.spyOn(MCPManager, "instance").mockReturnValue(undefined);
 		let refreshed: RpcAvailableSlashCommand[] | undefined;
 		const result = await applyRpcReloadPlugins(session, commands => {
 			refreshed = commands;

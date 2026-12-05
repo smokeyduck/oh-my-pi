@@ -20,13 +20,13 @@ import { parsePluginId } from "../../extensibility/plugins/marketplace";
 import { MCPManager } from "../../mcp";
 import { loadAllMCPConfigs } from "../../mcp/config";
 import { readMCPConfigFile, removeMCPServer, setMcpServerEnabled } from "../../mcp/config-writer";
+import { serializeMcpReload } from "../../mcp/reload";
 import type { AgentSession } from "../../session/agent-session";
 import { cfgDisabledExtensions } from "../../extensibility/settings";
-import { cfgMcpEnableProjectConfig } from "../../mcp/settings";
-import { cfgBrowserEnabled } from "../../tools/browser/settings";
+import { cfgMcpAllowedServers, cfgMcpEnableProjectConfig } from "../../mcp/settings";
+import { resolveMCPTransformContext } from "../../mcp/transforms";
 import { createDomainMarketplaceManager } from "./rpc-domains";
 import { capturePluginActivationState, classifyPluginActivation } from "./rpc-marketplace";
-import { serializeMcpReload } from "./rpc-mcp-extra";
 import type { RpcMcpActionResult, RpcPluginSetEnabledResult } from "./rpc-types";
 
 /**
@@ -166,28 +166,36 @@ export async function applyRpcMcpAction(
 			// Serialized with every other shared-manager mutation (mcp_add /
 			// mcp_reauth reloads): a targeted connect resolving after a concurrent
 			// disconnectAll would be dropped unclosed.
-			await serializeMcpReload(async () => {
-				if (enabled) {
-					// Mirror MCPCommandController.#connectEnabledMCPServer.
-					if (manager) {
-						const { configs, sources } = await loadAllMCPConfigs(cwd);
+			if (manager) {
+				await serializeMcpReload(manager, async () => {
+					if (enabled) {
+						// Persisting an enabled flag does not expand the current session's scope.
+						const { configs, sources } = await loadAllMCPConfigs(cwd, {
+							enableProjectConfig: cfgMcpEnableProjectConfig.get(session.settings),
+							filterBrowser: session.getEvalPreludes().some(definition => definition.name === "browser"),
+							builtinTransforms: resolveMCPTransformContext(session.settings, {
+								evalActive: session.getActiveToolNames().includes("eval"),
+							}),
+							extensionRoots: session.effectiveExtensionRoots,
+							allowedServers: cfgMcpAllowedServers.get(session.settings),
+						});
 						const config = configs[name];
 						if (config) {
 							const source = sources[name];
 							await manager.connectServers({ [name]: config }, source ? { [name]: source } : {});
 						}
+					} else {
+						await manager.disconnectServer(name);
 					}
-				} else {
-					await manager?.disconnectServer(name);
-				}
-				await session.refreshMCPTools(manager?.getTools() ?? []);
-			});
+					await session.refreshMCPTools(manager.getTools());
+				});
+			}
 			return { name, action, status: manager?.getConnectionStatus(name) ?? "disconnected" };
 		}
 
 		case "reconnect": {
 			if (!manager) throw new Error("MCP manager not available.");
-			const connection = await serializeMcpReload(async () => {
+			const connection = await serializeMcpReload(manager, async () => {
 				const reconnected = await manager.reconnectServer(name, { manual: true });
 				await session.refreshMCPTools(manager.getTools());
 				return reconnected;
@@ -207,23 +215,7 @@ export async function applyRpcMcpAction(
 				throw new Error(`Server "${name}" not found in ${scope ?? "project"} config.`);
 			}
 			await removeMCPServer(filePath, name);
-			// Serialized with every other shared-manager mutation (mcp_add /
-			// mcp_reauth reloads): an interleaved disconnectAll would drop
-			// in-flight connections unclosed and double-connect discoveries.
-			await serializeMcpReload(async () => {
-				if (manager) {
-					// Mirror MCPCommandController.reloadServers: full rediscovery with the
-					// same settings-derived filters as startup.
-					await manager.disconnectAll();
-					session.setMCPPromptCommands([]);
-					await manager.discoverAndConnect({
-						enableProjectConfig: cfgMcpEnableProjectConfig.get(session.settings),
-						filterExa: true,
-						filterBrowser: cfgBrowserEnabled.get(session.settings),
-					});
-				}
-				await session.refreshMCPTools(manager?.getTools() ?? []);
-			});
+			await session.reloadMCPServers();
 			return { name, action };
 		}
 	}

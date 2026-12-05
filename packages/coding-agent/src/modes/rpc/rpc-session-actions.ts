@@ -22,17 +22,13 @@ import {
 	getModelMatchPreferences,
 	resolveCliModel,
 } from "../../config/model-resolver";
-import { cfgMcpEnableProjectConfig } from "../../mcp/settings";
-import { cfgBrowserEnabled } from "../../tools/browser/settings";
 import { clearPluginRootsAndCaches, resolveActiveProjectRegistryPath } from "../../discovery/helpers";
 import { loadSlashCommands } from "../../extensibility/slash-commands";
-import { MCPManager } from "../../mcp";
 import type { AgentSession } from "../../session/agent-session";
 import { USER_INTERRUPT_LABEL } from "../../session/messages";
 import { formatShakeSummary, type ShakeMode } from "../../session/shake-types";
 import { buildAvailableSlashCommands } from "../../slash-commands/available-commands";
 import { buildRpcPluginsResult } from "./rpc-domains";
-import { serializeMcpReload } from "./rpc-mcp-extra";
 import type {
 	RpcAvailableSlashCommand,
 	RpcForceToolState,
@@ -118,25 +114,7 @@ export async function applyRpcReloadPlugins(
 	await session.refreshSkills();
 	session.setSlashCommands(await loadSlashCommands({ cwd, extensionRoots: session.effectiveExtensionRoots }));
 
-	// TUI MCPCommandController.reloadServers parity: full rediscovery with the
-	// same settings-derived filters as startup, serialized with every other
-	// shared-manager mutation. Skipped entirely when MCP never initialized
-	// (mirrors the TUI controller's `if (!ctx.mcpManager) return`).
-	const manager = MCPManager.owned();
-	if (manager) {
-		await serializeMcpReload(async () => {
-			await manager.disconnectAll();
-			// Clear prompt commands before rediscovery so removed servers cannot
-			// leave stale entries; new prompts repopulate via the manager callback.
-			session.setMCPPromptCommands([]);
-			await manager.discoverAndConnect({
-				enableProjectConfig: cfgMcpEnableProjectConfig.get(session.settings),
-				filterExa: true,
-				filterBrowser: cfgBrowserEnabled.get(session.settings),
-			});
-			await session.refreshMCPTools(manager.getTools());
-		});
-	}
+	await session.reloadMCPServers();
 
 	const commands = await buildAvailableSlashCommands(session, undefined, { includeTuiOnlyBuiltins: true });
 	onCommandsRefreshed?.(commands);

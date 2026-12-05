@@ -4,10 +4,11 @@
  * callbacks as unsolicited `live_*` frames.
  */
 import type { AssistantMessage } from "@oh-my-pi/pi-ai";
-import { toError } from "@oh-my-pi/pi-utils";
+import { logger, toError } from "@oh-my-pi/pi-utils";
 import { LiveSessionController, type LiveSessionControllerOptions } from "../../live/controller";
-import { resolveLiveVoice } from "../../live/settings";
+import { cfgLiveSleepPrevention, resolveLiveVoice } from "../../live/settings";
 import type { AgentSession } from "../../session/agent-session";
+import { type PowerAssertionHandle, startPowerAssertion } from "../../session/power-assertion-backend";
 import type { RpcLiveFrame } from "./rpc-types";
 
 /** Minimum spacing between `live_levels` frames. */
@@ -52,6 +53,7 @@ export class RpcLiveBridge {
 	/** Set from construction until the controller has fully stopped (connecting, active, closing). */
 	#controller: RpcLiveSession | undefined;
 	#closing: Promise<void> | undefined;
+	#powerAssertion: PowerAssertionHandle | undefined;
 	#pendingLevels: { input: number; output: number } | undefined;
 	#levelsTimer: NodeJS.Timeout | undefined;
 	#lastLevelsAt = Number.NEGATIVE_INFINITY;
@@ -102,26 +104,37 @@ export class RpcLiveBridge {
 				onTerminal: error => {
 					if (terminated) return;
 					terminated = true;
+					void this.#retire(controller).catch(cause => {
+						logger.debug("Live session cleanup failed", { error: toError(cause).message });
+					});
 					this.#flushLevels();
 					this.#output(error ? { type: "live_end", error: error.message } : { type: "live_end" });
-					this.#retire(controller);
 				},
 			},
 		});
 		this.#controller = controller;
 		try {
 			await controller.start();
+			const sdpAnswer = options.sdpOffer === undefined ? undefined : controller.sdpAnswer;
+			if (options.sdpOffer !== undefined && sdpAnswer === undefined) {
+				throw new Error("The live session stopped before its SDP answer was available");
+			}
+			// Stop or a terminal callback can retire the controller while start() is pending.
+			if (this.#controller === controller && !this.#closing) {
+				const mode = cfgLiveSleepPrevention.get(this.#session.settings);
+				if (mode !== "off") {
+					this.#powerAssertion = startPowerAssertion({
+						reason: "omp live call",
+						idle: true,
+						display: mode === "display",
+					});
+				}
+			}
+			return sdpAnswer === undefined ? { voice } : { voice, sdpAnswer };
 		} catch (cause) {
 			await this.#retire(controller);
 			throw toError(cause);
 		}
-		if (options.sdpOffer === undefined) return { voice };
-		const sdpAnswer = controller.sdpAnswer;
-		if (sdpAnswer === undefined) {
-			await this.#retire(controller);
-			throw new Error("The live session stopped before its SDP answer was available");
-		}
-		return { voice, sdpAnswer };
 	}
 
 	/** Stops the active session; resolves once it has stopped. No-op without one. */
@@ -142,7 +155,18 @@ export class RpcLiveBridge {
 	/** Stops `controller` and releases the slot once it has fully stopped. Idempotent. */
 	#retire(controller: RpcLiveSession): Promise<void> {
 		if (this.#controller !== controller) return Promise.resolve();
-		this.#closing ??= controller.stop().finally(() => {
+		if (this.#closing) return this.#closing;
+		// Release before transport teardown, which can wait for outstanding I/O.
+		const assertion = this.#powerAssertion;
+		this.#powerAssertion = undefined;
+		if (assertion) {
+			try {
+				assertion.stop();
+			} catch (error) {
+				logger.warn("Failed to release live power assertion", { error: String(error) });
+			}
+		}
+		this.#closing = controller.stop().finally(() => {
 			if (this.#controller !== controller) return;
 			this.#controller = undefined;
 			this.#closing = undefined;

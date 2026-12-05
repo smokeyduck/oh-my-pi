@@ -62,6 +62,12 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 		params: { message: "string", "images?": IMAGES, "voiceLanguage?": VOICE_LANGUAGE },
 	},
 	{
+		name: "protect_paste",
+		doc: "Protect pasted secrets for the current session before inserting clipboard text into a draft.",
+		params: { sessionId: "string", text: "string" },
+		result: { text: "string" },
+	},
+	{
 		name: "host_dictation_start",
 		doc: "Start dictation from host microphone audio.",
 		params: { "language?": doc("string", "Two-letter lowercase language code for this capture only.") },

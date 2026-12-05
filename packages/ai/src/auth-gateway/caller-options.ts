@@ -74,6 +74,7 @@ const OPTION_TIERS = {
 	streamIdleTimeoutMs: "gateway",
 
 	signal: "server",
+	anthropicCacheKeepaliveSignal: "server",
 	apiKey: "server",
 	credentialId: "server",
 	oauthIdentity: "server",

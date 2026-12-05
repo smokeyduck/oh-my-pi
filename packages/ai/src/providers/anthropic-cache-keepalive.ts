@@ -46,7 +46,8 @@ interface Sender {
 	/** The response is still streaming: the record cannot lapse yet. */
 	streamOpen: boolean;
 	renewedAt: number;
-	touching: boolean;
+	touchAbort?: AbortController;
+	removeAbortListener?: () => void;
 	skipUntil: number;
 	notFound: number;
 }
@@ -63,26 +64,36 @@ export function isClaudeCacheKeepaliveAvailable(): boolean {
 
 /** Record user or agent activity for a session; touches continue while it is recent. */
 export function noteClaudeCacheActivity(sessionId: string): void {
-	lastActivity.set(sessionId, Date.now());
+	if (senders.has(sessionId)) lastActivity.set(sessionId, Date.now());
 }
 
 /** Start renewing `requestId`'s record for its session, replacing the session's previous record. */
-export function armClaudeCacheKeepalive(sessionId: string, requestId: string, touch: CacheTouch): void {
+export function armClaudeCacheKeepalive(
+	sessionId: string,
+	requestId: string,
+	touch: CacheTouch,
+	policySignal?: AbortSignal,
+): void {
+	if (policySignal?.aborted) return;
 	stopClaudeCacheKeepalive(sessionId);
 	const now = Date.now();
-	noteClaudeCacheActivity(sessionId);
 	const sender: Sender = {
 		requestId,
 		touch,
 		timer: setInterval(() => void tick(sessionId, sender), TOUCH_INTERVAL_MS),
 		streamOpen: true,
 		renewedAt: now,
-		touching: false,
 		skipUntil: 0,
 		notFound: 0,
 	};
 	sender.timer.unref();
 	senders.set(sessionId, sender);
+	if (policySignal) {
+		const onAbort = () => stopClaudeCacheKeepalive(sessionId);
+		policySignal.addEventListener("abort", onAbort, { once: true });
+		sender.removeAbortListener = () => policySignal.removeEventListener("abort", onAbort);
+	}
+	noteClaudeCacheActivity(sessionId);
 	logger.debug("anthropic cache keepalive: armed", { requestId });
 }
 
@@ -101,13 +112,14 @@ export function stopClaudeCacheKeepalive(sessionId: string): void {
 	if (!sender) return;
 	clearInterval(sender.timer);
 	senders.delete(sessionId);
+	sender.removeAbortListener?.();
+	lastActivity.delete(sessionId);
+	sender.touchAbort?.abort();
 }
 
 /** Test hook: stops every sender and forgets activity and refusals. */
 export function resetClaudeCacheKeepaliveForTesting(): void {
-	for (const sender of senders.values()) clearInterval(sender.timer);
-	senders.clear();
-	lastActivity.clear();
+	for (const sessionId of senders.keys()) stopClaudeCacheKeepalive(sessionId);
 	consecutiveFailures = 0;
 	refusedUntil = 0;
 }
@@ -120,18 +132,20 @@ async function tick(sessionId: string, sender: Sender): Promise<void> {
 		logger.debug("anthropic cache keepalive: record lapsed", { requestId: sender.requestId });
 		return stopClaudeCacheKeepalive(sessionId);
 	}
-	if (sender.touching || now < sender.skipUntil) return;
+	if (sender.touchAbort || now < sender.skipUntil) return;
 	if (now - (lastActivity.get(sessionId) ?? 0) > ACTIVITY_WINDOW_MS) return;
-	sender.touching = true;
+	const abort = new AbortController();
+	sender.touchAbort = abort;
 	try {
-		await sender.touch(AbortSignal.timeout(TOUCH_TIMEOUT_MS));
+		await sender.touch(AbortSignal.any([abort.signal, AbortSignal.timeout(TOUCH_TIMEOUT_MS)]));
+		if (abort.signal.aborted) return;
 		sender.renewedAt = Date.now();
 		sender.notFound = 0;
 		consecutiveFailures = 0;
 	} catch (error) {
-		onTouchFailure(sessionId, sender, error);
+		if (!abort.signal.aborted) onTouchFailure(sessionId, sender, error);
 	} finally {
-		sender.touching = false;
+		sender.touchAbort = undefined;
 	}
 }
 

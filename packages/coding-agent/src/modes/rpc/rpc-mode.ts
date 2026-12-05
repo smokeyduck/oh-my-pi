@@ -68,7 +68,7 @@ import { orderedSettings } from "../../config/all-settings";
 import { cfgOffline } from "../../config/auxiliary-model-policy";
 import { reportedModelLimits } from "../../config/model-discovery";
 import { cfgModelRoleStorage } from "../../config/model-settings";
-import { lookup as lookupSetting } from "../../config/registry";
+import { lookup as lookupSetting, settingValuesEqual } from "../../config/registry";
 import { resolveConfigHeaders } from "../../config/resolve-config-value";
 import { cfgPlanDefaultOnStartup, cfgPlanEnabled } from "../../plan-mode/settings";
 import { chatConfig, isChatSession } from "../../session/chat-session";
@@ -83,6 +83,7 @@ import { agentMesh } from "../../irc/mesh";
 import { disposeLocalMcpHost } from "../../mcp/host/local";
 import type { MCPManager } from "../../mcp/manager";
 import { reconnectMcpManagerServer } from "../../mcp/oauth-reauth";
+import { cfgMcpAllowedServers } from "../../mcp/settings";
 import type { DroppedPrompt, RestoredQueuedMessage } from "../../session/agent-session-types";
 import { CACHE_WARMING_MODES } from "../../session/cache-warmer";
 import { desktopThinkingEnabled } from "../../session/desktop-thinking";
@@ -102,6 +103,7 @@ import { resolveSshDestination } from "../../internal-urls/ssh-protocol";
 import { createSkillPromptMessage } from "../skill-command";
 import { executeAcpBuiltinSlashCommand } from "../../slash-commands/acp-builtins";
 import { buildAvailableSlashCommands } from "../../slash-commands/available-commands";
+import { classifyRpcSecretsInput, handleSecretsRpc, RPC_SECRETS_USAGE } from "../../slash-commands/builtin-session";
 import { listLogoutAccounts, logoutCredential } from "../../slash-commands/helpers/logout";
 import { describeRedeemOutcome, toResetUsageAccounts } from "../../slash-commands/helpers/reset-usage";
 import { sttClient } from "../../stt/asr-client";
@@ -148,6 +150,7 @@ import {
 	buildRpcProvidersResult,
 	buildRpcSettingsSchema,
 	buildRpcUsageResult,
+	readRpcSetting,
 	validateRpcSettingValue,
 } from "./rpc-extensions";
 import { applyRpcImportForeignSession, buildRpcForeignSessionList } from "./rpc-foreign";
@@ -198,7 +201,7 @@ import {
 	testRpcSshHost,
 } from "./rpc-operations";
 import { RpcOutputWriter, streamDeltaOf } from "./rpc-output";
-import { applyRpcWriteLocalPaste } from "./rpc-paste";
+import { applyRpcProtectPaste, applyRpcWriteLocalPaste } from "./rpc-paste";
 import { RpcPlanApprovalController } from "./rpc-plan";
 import {
 	applyRpcDeletePluginSetting,
@@ -2111,7 +2114,8 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 
 	// Some tools (including ask) bypass the host and speak through this singleton.
 	// Keep it silent through shutdown without changing the user's speech settings.
-	using hostSpeech = process.env.WISA_STUDIO_HOST_SPEECH === "1" ? { [Symbol.dispose]: vocalizer.suspend() } : undefined;
+	using hostSpeech =
+		process.env.WISA_STUDIO_HOST_SPEECH === "1" ? { [Symbol.dispose]: vocalizer.suspend() } : undefined;
 
 	const frameEncoder = new RpcFrameEncoder();
 	// Bun on Windows writes a piped process.stdout with a blocking WriteFile on the
@@ -2252,8 +2256,10 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 		}
 	};
 	let sessionChangesInProgress = 0;
+	let activeSecretsCommand: AbortController | undefined;
 	const withSessionChange = async <T>(change: () => Promise<T>): Promise<T> => {
 		sessionChangesInProgress++;
+		activeSecretsCommand?.abort();
 		try {
 			return await change();
 		} finally {
@@ -2661,6 +2667,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			},
 			onShutdown: () => {
 				shutdownState.requested = true;
+				activeSecretsCommand?.abort();
 				dictationBridge.dispose();
 			},
 			trackAgentInvokingMessage: task => {
@@ -2882,6 +2889,12 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 				if (!(await isCurrent())) return "cancelled";
 				if (result.handled) return "local";
 				if (result.text !== undefined) text = result.text;
+				// A hook may replace an ordinary message with a protected command;
+				// the hook's output must not become either a prompt or a secret dialog.
+				if (result.text !== undefined && classifyRpcSecretsInput(text) !== undefined) {
+					output({ type: "command_output", text: RPC_SECRETS_USAGE });
+					return "local";
+				}
 				if (result.images !== undefined) images = result.images;
 			}
 			if (!(await isCurrent())) return "cancelled";
@@ -3017,6 +3030,49 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 				"This collaboration session is read-only. Leave it before changing the session.",
 				"collab_read_only",
 			);
+		if (
+			command.type === "prompt" ||
+			command.type === "steer" ||
+			command.type === "follow_up" ||
+			command.type === "abort_and_prompt"
+		) {
+			const action = classifyRpcSecretsInput(command.message);
+			if (action !== undefined) {
+				// Reserve the command before collaboration relay, input extensions,
+				// queue admission, and any model call. Never echo its arguments.
+				if (
+					action === "invalid" ||
+					command.type !== "prompt" ||
+					command.streamingBehavior ||
+					command.images?.length
+				)
+					return error(id, command.type, RPC_SECRETS_USAGE);
+				if (headless && action !== "list")
+					return error(id, command.type, "Adding or removing secrets requires an interactive client.");
+				return inputGate.enqueue(async () => {
+					if (!(await isCurrentInput(command)) || shutdownState.requested || sessionChangesInProgress > 0)
+						return error(id, command.type, "Secret management was cancelled.");
+					if (activeSecretsCommand) return error(id, command.type, "A secrets command is already open.");
+					const controller = new AbortController();
+					activeSecretsCommand = controller;
+					builtinCommandAborts.add(controller);
+					// Acknowledge without holding the input gate while waiting for the user.
+					shutdownCoordinator.track(
+						handleSecretsRpc(
+							action,
+							session,
+							rpcUiContext,
+							text => output({ type: "command_output", text }),
+							controller.signal,
+						).finally(() => {
+							activeSecretsCommand = undefined;
+							builtinCommandAborts.delete(controller);
+						}),
+					);
+					return success(id, command.type, { agentInvoked: false });
+				});
+			}
+		}
 		if (
 			(command.type === "prompt" || command.type === "steer" || command.type === "follow_up") &&
 			command.voiceLanguage !== undefined &&
@@ -4184,6 +4240,21 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 				}
 			}
 
+			case "protect_paste":
+				return inputGate.enqueue(async () => {
+					if (sessionChangesInProgress > 0 || shutdownState.requested || typeof command.text !== "string")
+						return error(id, command.type, "The paste was not inserted.");
+					try {
+						return success(
+							id,
+							command.type,
+							await applyRpcProtectPaste(session, command.sessionId, command.text),
+						);
+					} catch {
+						return error(id, command.type, "The paste could not be protected and was not inserted.");
+					}
+				});
+
 			// =================================================================
 			// Bash
 			// =================================================================
@@ -4684,7 +4755,12 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 						});
 					}
 					if (language !== "en") {
-						return error(id, command.type, "Local Phonon speech supports only English", "tts_unsupported_language");
+						return error(
+							id,
+							command.type,
+							"Local Phonon speech supports only English",
+							"tts_unsupported_language",
+						);
 					}
 					const voice = cfgSpeechVoice.get(session.settings) || DEFAULT_TTS_VOICE;
 					const modelKey = resolveLocalSpeechModelId({
@@ -5151,8 +5227,9 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 				for (const path of paths) {
 					const setting = lookupSetting(path);
 					if (!setting) continue;
-					values[path] = setting.get(session.settings);
-					provenance[path] = session.settings.getProvenanceDetails(setting);
+					const projected = readRpcSetting(session.settings, setting);
+					values[path] = projected.value;
+					provenance[path] = projected.provenance;
 				}
 				return success(id, "get_settings", {
 					values,
@@ -5166,13 +5243,17 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 				const setting = lookupSetting(command.path);
 				if (!setting) return error(id, "set_setting", `Unknown setting path: ${command.path}`);
 				try {
+					const allowedBefore =
+						setting === cfgMcpAllowedServers ? cfgMcpAllowedServers.get(session.settings) : undefined;
 					if (command.value === undefined) setting.unset(session.settings);
 					else {
 						validateRpcSettingValue(command.path, command.value);
 						setting.set(session.settings, command.value as never);
 					}
 					await session.settings.flush();
-					const effectiveValue = setting.get(session.settings);
+					if (allowedBefore && !settingValuesEqual(allowedBefore, cfgMcpAllowedServers.get(session.settings))) {
+						await session.startPendingMCPDiscovery();
+					}
 					const advisorEnabled = command.path === "advisor.enabled" ? session.isAdvisorEnabled() : undefined;
 					const advisorActive = command.path === "advisor.enabled" ? session.isAdvisorActive() : undefined;
 					output({
@@ -5182,9 +5263,8 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 					});
 					return success(id, "set_setting", {
 						path: command.path,
-						value: effectiveValue,
+						...readRpcSetting(session.settings, setting),
 						savedValue: command.value,
-						provenance: session.settings.getProvenanceDetails(setting),
 						...(advisorEnabled === undefined ? {} : { advisorEnabled, advisorActive }),
 					});
 				} catch (err: unknown) {
@@ -5208,10 +5288,14 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 					return error(id, "reset_settings", "Settings cannot be reset while the session is working.");
 				}
 				try {
+					const allowedBefore = cfgMcpAllowedServers.get(session.settings);
 					for (const setting of orderedSettings()) {
 						if (!setting.isCredential) setting.unset(session.settings);
 					}
 					await session.settings.flush();
+					if (!settingValuesEqual(allowedBefore, cfgMcpAllowedServers.get(session.settings))) {
+						await session.startPendingMCPDiscovery();
+					}
 					output({ type: "config_update", model: session.model, thinkingLevel: session.thinkingLevel });
 					return success(id, "reset_settings");
 				} catch (err: unknown) {

@@ -198,6 +198,7 @@ import {
 	type MCPToolsLoadResult,
 	reconnectMCPServers,
 	resolveMCPTransformContext,
+	serializeMcpReload,
 	shouldFilterBrowserMCPForPrelude,
 } from "./mcp";
 import { elicitHandler } from "./mcp/elicitation";
@@ -3206,6 +3207,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 								deferredMCPManager.discoverAndConnect({
 									...mcpDiscoverOptions,
 									enableProjectConfig: cfgMcpEnableProjectConfig.get(settings),
+									allowedServers: cfgMcpAllowedServers.get(settings),
 									startup: true,
 								}),
 							);
@@ -5772,7 +5774,6 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		// `/move` re-points project config and the advertised root, then every server
 		// reconnects (roots carry no `listChanged`). Serialized; the first reload also
 		// waits out startup-deferred discovery so its stale result cannot land after.
-		let ownedMcpReload: Promise<unknown> = Promise.resolve();
 		const owningMcpManager = ownedMcpManager;
 		const reloadOwnedMcpServers = owningMcpManager
 			? (): Promise<MCPLoadResult | undefined> => {
@@ -5786,6 +5787,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 						const result = await reconnectMCPServers(owningMcpManager, session, {
 							...mcpDiscoverOptions,
 							enableProjectConfig: cfgMcpEnableProjectConfig.get(settings),
+							allowedServers: cfgMcpAllowedServers.get(settings),
 							filterBrowser: session.getEvalPreludes().some(definition => definition.name === "browser"),
 							builtinTransforms: resolveMCPTransformContext(settings, {
 								evalActive: session.getActiveToolNames().includes("eval"),
@@ -5800,8 +5802,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 						logMCPLoadErrors(result.errors);
 						return result;
 					};
-					const next = ownedMcpReload.catch(() => {}).then(reload);
-					ownedMcpReload = next;
+					const next = serializeMcpReload(owningMcpManager, reload);
 					if (takesOverStartup) session.setPendingMCPDiscovery(next.then(() => {}));
 					return next;
 				}
@@ -6833,6 +6834,11 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				await ownedMCPManager.reconcileProjectConfig(enabled);
 				if (owningSession.isDisposed) return;
 				await owningSession.refreshMCPTools(ownedMCPManager.getTools());
+			});
+			cfgMcpAllowedServers.listen(owningSession, async () => {
+				const reload = owningSession.reloadMCPServers();
+				owningSession.setPendingMCPDiscovery(reload.then(() => {}));
+				await reload;
 			});
 		}
 

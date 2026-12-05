@@ -80,6 +80,24 @@ export interface SettingsStreamSlowModeContext {
 	disableServerSideFallback?: boolean;
 }
 
+const cacheKeepalivePolicies = new WeakMap<Settings, { controller?: AbortController }>();
+
+/** One cancellable opt-in per settings view, covering its primary, advisor and side turns. */
+function getCacheKeepaliveSignal(settings: Settings): AbortSignal {
+	let policy = cacheKeepalivePolicies.get(settings);
+	if (!policy) {
+		const tracked: { controller?: AbortController } = {};
+		cacheKeepalivePolicies.set(settings, tracked);
+		settings.onEffectiveChange([cfgProvidersAnthropicCacheKeepalive], () => {
+			if (cfgProvidersAnthropicCacheKeepalive.get(settings)) return;
+			tracked.controller?.abort();
+			tracked.controller = undefined;
+		});
+		policy = tracked;
+	}
+	return (policy.controller ??= new AbortController()).signal;
+}
+
 /**
  * Build a {@link StreamFn} that reads provider routing/guard settings from
  * `settings` per call and forwards to `base` (defaults to `streamSimple`).
@@ -169,6 +187,12 @@ export function createSettingsAwareStreamFn(
 			tokenizers.set(tokenizerKey, tokenizer);
 		}
 		const maxTokens = fitOutputTokensToContextWindow(model, context, streamOptions?.maxTokens, tokenizer);
+		const cacheKeepaliveSetting = cfgProvidersAnthropicCacheKeepalive.get(settings);
+		const cacheKeepalive = streamOptions?.anthropicCacheKeepalive ?? cacheKeepaliveSetting;
+		const keepaliveSignal =
+			cacheKeepalive && model.api === "anthropic-messages" && cacheKeepaliveSetting
+				? getCacheKeepaliveSignal(settings)
+				: undefined;
 		const merged: SimpleStreamOptions = {
 			...streamOptions,
 			maxTokens,
@@ -188,8 +212,8 @@ export function createSettingsAwareStreamFn(
 			},
 			hideThinkingSummary: streamOptions?.hideThinkingSummary ?? cfgOmitThinking.get(settings),
 			thinkingProgressUpdates: streamOptions?.thinkingProgressUpdates ?? cfgThinkingProgressUpdates.get(settings),
-			anthropicCacheKeepalive:
-				streamOptions?.anthropicCacheKeepalive ?? cfgProvidersAnthropicCacheKeepalive.get(settings),
+			anthropicCacheKeepalive: cacheKeepalive,
+			anthropicCacheKeepaliveSignal: streamOptions?.anthropicCacheKeepaliveSignal ?? keepaliveSignal,
 			// An off switch, not a default: the agent loop always offers its queue.
 			liveSteering: cfgProvidersOpenaiLiveSteering.get(settings) ? streamOptions?.liveSteering : undefined,
 			...(fallbacks !== undefined ? { fallbacks } : {}),

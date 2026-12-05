@@ -387,7 +387,7 @@ function serveModelRegistry(state: PeerAuthState): RpcServe<ModelRegistry, Model
 		hydrateCredentialScopedModelCaches: (registry, providers) =>
 			registry.hydrateCredentialScopedModelCaches(providers === undefined ? undefined : new Set(providers)),
 		reapplyModelPolicies: registry => registry.reapplyModelPolicies(),
-		refreshInBackground: (registry, strategy) => registry.refreshInBackground(strategy),
+		refreshInBackground: (registry, strategy, options) => registry.refreshInBackground(strategy, options),
 		isBackgroundRefreshPending: registry => registry.isBackgroundRefreshPending(),
 		awaitBackgroundRefresh: registry => registry.awaitBackgroundRefresh(),
 		refreshIfStale: registry => registry.refreshIfStale(),

@@ -579,6 +579,8 @@ interface EndpointProbeTarget {
 export interface ModelRegistryRefreshOptions {
 	/** Explicit user refresh: re-mint command credentials and bypass implicit local discovery cooldowns. */
 	refreshCommandCredentials?: boolean;
+	/** Recheck optional local endpoints without re-minting command credentials. */
+	forceLocalProbe?: boolean;
 	/** Keep the cooldowns {@link ModelRegistry.suppressSelector} recorded instead of clearing them. */
 	keepSuppressedSelectors?: boolean;
 }
@@ -1242,7 +1244,7 @@ export class ModelRegistry {
 				strategy,
 				undefined,
 				undefined,
-				options?.refreshCommandCredentials === true,
+				options?.forceLocalProbe === true || options?.refreshCommandCredentials === true,
 			);
 			// New detections re-type static overlays; discovered rows re-type at projection.
 			if (probes && (await probes)) this.#reloadStaticModels({ force: true, preserveRuntimeDiscovery: true });
@@ -1474,12 +1476,15 @@ export class ModelRegistry {
 		return "offline";
 	}
 
-	refreshInBackground(strategy: ModelRefreshStrategy = "online-if-uncached"): Promise<void> {
+	refreshInBackground(
+		strategy: ModelRefreshStrategy = "online-if-uncached",
+		options?: ModelRegistryRefreshOptions,
+	): Promise<void> {
 		if (this.#owner) {
-			this.#owner.refreshInBackground(strategy);
+			this.#owner.refreshInBackground(strategy, options);
 			return this.#owner.awaitBackgroundRefresh();
 		}
-		return this.#startBackgroundRefresh(strategy);
+		return this.#startBackgroundRefresh(strategy, options);
 	}
 
 	/** Track deferred offline replay together with queued background discovery. */
@@ -1494,6 +1499,7 @@ export class ModelRegistry {
 			? {
 					refreshCommandCredentials:
 						this.#queuedBackgroundRefreshOptions?.refreshCommandCredentials || options?.refreshCommandCredentials,
+					forceLocalProbe: this.#queuedBackgroundRefreshOptions?.forceLocalProbe || options?.forceLocalProbe,
 					keepSuppressedSelectors:
 						this.#queuedBackgroundRefreshOptions?.keepSuppressedSelectors === true &&
 						options?.keepSuppressedSelectors === true,
@@ -1678,7 +1684,7 @@ export class ModelRegistry {
 				strategy,
 				new Set([providerId]),
 				undefined,
-				options?.refreshCommandCredentials === true,
+				options?.forceLocalProbe === true || options?.refreshCommandCredentials === true,
 			);
 			// #reloadStaticModels above may have rebuilt #models from static sources,
 			// dropping models previously discovered by OTHER runtime providers (their
@@ -6192,7 +6198,7 @@ export interface ModelRegistryOwner {
 	/** {@link ModelRegistry.reapplyModelPolicies} on the owner. */
 	reapplyModelPolicies(): Promise<void>;
 	/** {@link ModelRegistry.refreshInBackground} on the owner. */
-	refreshInBackground(strategy: ModelRefreshStrategy): void;
+	refreshInBackground(strategy: ModelRefreshStrategy, options?: ModelRegistryRefreshOptions): void;
 	/** {@link ModelRegistry.isBackgroundRefreshPending} on the owner. */
 	isBackgroundRefreshPending(): boolean;
 	/** {@link ModelRegistry.awaitBackgroundRefresh} on the owner. */

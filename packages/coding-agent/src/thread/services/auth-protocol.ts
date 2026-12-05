@@ -434,7 +434,7 @@ export type ModelRegistryProtocol = {
 	refreshRuntimeProviders: RpcMethod<[strategy: ModelRefreshStrategy], void>;
 	hydrateCredentialScopedModelCaches: RpcMethod<[providers?: readonly string[]], void>;
 	reapplyModelPolicies: RpcMethod<[], void>;
-	refreshInBackground: RpcMethod<[strategy: ModelRefreshStrategy], void>;
+	refreshInBackground: RpcMethod<[strategy: ModelRefreshStrategy, options?: ModelRegistryRefreshOptions], void>;
 	/** Sync. */
 	isBackgroundRefreshPending: RpcMethod<[], boolean>;
 	awaitBackgroundRefresh: RpcMethod<[], void>;

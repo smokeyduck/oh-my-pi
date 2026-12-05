@@ -923,6 +923,26 @@ describe("ModelRegistry runtime discovery", () => {
 		expect(fetch.to(listUrl)).toHaveLength(3);
 	});
 
+	test("an explicit catalog refresh rediscovers a local server before the offline cooldown ends", async () => {
+		const listUrl = `${OLLAMA}/api/tags`;
+		let online = false;
+		const fetch = routes({
+			[listUrl]: () => {
+				if (!online) throw Object.assign(new TypeError("Unable to connect"), { code: "ECONNREFUSED" });
+				return { models: [{ name: "started-local" }] };
+			},
+		});
+		const registry = newRegistry(fetch);
+		await registry.refreshInBackground();
+		online = true;
+		await registry.refreshInBackground("online");
+		expect(fetch.to(listUrl)).toHaveLength(1);
+		expect(registry.find("ollama", "started-local")).toBeUndefined();
+		await registry.refreshInBackground("online", { forceLocalProbe: true });
+		expect(fetch.to(listUrl)).toHaveLength(2);
+		expect(registry.find("ollama", "started-local")).toBeDefined();
+	});
+
 	test("warns with the env var only when an env-redirected implicit endpoint fails discovery", async () => {
 		// Echo the request URL like real fetch errors do, so credential leaks through the error are caught too.
 		const unreachable: FetchImpl = async input => {

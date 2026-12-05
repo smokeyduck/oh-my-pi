@@ -372,8 +372,8 @@ export class RemoteModelRegistryOwner implements ModelRegistryOwner {
 		return this.#remote.call("reapplyModelPolicies");
 	}
 
-	refreshInBackground(strategy: ModelRefreshStrategy): void {
-		this.#remote.notify("refreshInBackground", strategy);
+	refreshInBackground(strategy: ModelRefreshStrategy, options?: ModelRegistryRefreshOptions): void {
+		this.#remote.notify("refreshInBackground", strategy, options);
 	}
 
 	isBackgroundRefreshPending(): boolean {

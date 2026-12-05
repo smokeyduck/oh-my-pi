@@ -534,10 +534,14 @@ pub(super) fn uipi_block(hwnd: HWND) -> Option<String> {
 			 {UNREADABLE_TARGET_HINT}"
 		));
 	}
-	let target = integrity_level(process);
+	let blocked = target_uipi_block(process, pid, own);
 	// SAFETY: `process` was opened above and is closed exactly once.
 	unsafe { CloseHandle(process) };
-	let target = match target {
+	blocked
+}
+
+fn target_uipi_block(process: HANDLE, pid: u32, own: u32) -> Option<String> {
+	let target = match integrity_level(process) {
 		Ok(target) => target,
 		Err(failure) => {
 			return Some(format!(
@@ -938,6 +942,29 @@ pub(super) mod tests {
 		error::ErrorCode,
 		types::{AxQuery, DisplaySelector, Target},
 	};
+
+	#[test]
+	fn refuses_input_when_target_integrity_token_is_unreadable() {
+		use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+		use windows_sys::Win32::{Foundation::ERROR_ACCESS_DENIED, System::Threading::PROCESS_SYNCHRONIZE};
+
+		// SAFETY: the current process pseudo-handle needs no cleanup.
+		let own = integrity_level(unsafe { GetCurrentProcess() }).expect("read own integrity level");
+		let pid = std::process::id();
+		// SAFETY: requests only synchronization access to this process.
+		let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+		assert!(!process.is_null(), "open own process: {}", std::io::Error::last_os_error());
+		// SAFETY: `OpenProcess` returned a fresh, non-null owned handle.
+		let process = unsafe { OwnedHandle::from_raw_handle(process) };
+		let reason = target_uipi_block(process.as_raw_handle(), pid, own)
+			.expect("an unreadable target token must block input");
+
+		let denied = std::io::Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32);
+		assert!(reason.contains(&format!("OpenProcessToken: {denied}")), "{reason}");
+		assert!(reason.contains("no input was sent"), "{reason}");
+		assert!(reason.contains("use an accessibility action the app exposes instead"), "{reason}");
+	}
 
 	/// Owns fixture windows on a pumping thread, separate from the caller
 	/// sending bounded synchronous messages to them.

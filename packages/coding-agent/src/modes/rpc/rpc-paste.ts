@@ -83,3 +83,21 @@ export async function applyRpcProtectPaste(
 	parts.push(text.slice(end));
 	return { text: parts.join("") };
 }
+
+/** Read just the IDs that can be referenced by the current composer. */
+export async function getRpcSecretMentions(session: AgentSession, sessionId: string): Promise<{ ids: string[] }> {
+	const assertSession = () => {
+		if (session.sessionId !== sessionId) throw new Error("The secret references belong to a different session");
+	};
+	assertSession();
+	if (!isSecretsPasteEnabled(cfgSecretsEnabled.get(session.settings))) return { ids: [] };
+	const store = await session.userSecretStore;
+	assertSession();
+	if (!isSecretsPasteEnabled(cfgSecretsEnabled.get(session.settings))) return { ids: [] };
+	const ids = new Set<string>();
+	for (const { id, ephemeral } of session.obfuscator?.getNamedSecrets() ?? []) {
+		if (ephemeral) ids.add(id);
+	}
+	for (const { id } of store.listMeta()) ids.add(id);
+	return { ids: [...ids] };
+}

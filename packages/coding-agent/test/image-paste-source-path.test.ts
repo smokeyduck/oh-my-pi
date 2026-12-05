@@ -114,7 +114,14 @@ describe("path-pasted image source path (#12244)", () => {
 			.join("\n");
 		expect(visibleText).toBe(QUESTION);
 
-		expect(modelVisibleText(session)).toContain(imagePath);
+		const modelText = modelVisibleText(session);
+		expect(modelText).toContain(imagePath);
+		expect(modelText).toContain("do not `read` the file just to view it again");
+		expect(modelText).toContain("when you need the file's bytes");
+		const modelMessages = convertToLlm(session.messages.filter(message => message.role !== "assistant"));
+		expect(
+			modelMessages.some(message => Array.isArray(message.content) && message.content.some(block => block.type === "image")),
+		).toBe(true);
 		const advisorView = formatSessionHistoryMarkdown(session.messages, ADVISOR_RENDER_OPTIONS);
 		expect(advisorView).toContain("[image]");
 		expect(advisorView).toContain(`[image-attachment] Image #1: ${imagePath}`);

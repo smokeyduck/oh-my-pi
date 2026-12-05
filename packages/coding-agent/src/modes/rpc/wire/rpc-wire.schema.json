@@ -65,6 +65,17 @@
 				"clientOmit": []
 			},
 			{
+				"name": "get_secret_mentions",
+				"doc": "List saved and current-session secret IDs for autocomplete, never credential values.",
+				"params": "GetSecretMentionsParams",
+				"result": "GetSecretMentionsResult",
+				"nullable": false,
+				"unwrap": null,
+				"timeoutMs": null,
+				"completion": null,
+				"clientOmit": []
+			},
+			{
 				"name": "host_dictation_start",
 				"doc": "Start dictation from host microphone audio.",
 				"params": "HostDictationStartParams",
@@ -3707,6 +3718,21 @@
 				"unknownCalls"
 			]
 		},
+		"SessionUsdSpend": {
+			"type": "object",
+			"properties": {
+				"own": {
+					"type": "number"
+				},
+				"subagents": {
+					"type": "number"
+				}
+			},
+			"required": [
+				"own",
+				"subagents"
+			]
+		},
 		"SessionUsedModel": {
 			"type": "object",
 			"properties": {
@@ -3754,6 +3780,10 @@
 				},
 				"sessionFile": {
 					"type": "string"
+				},
+				"spend": {
+					"$ref": "#/$defs/SessionUsdSpend",
+					"description": "Cumulative USD spend of this session and its subagent tree, without overlap."
 				},
 				"credits": {
 					"$ref": "#/$defs/SessionCredits"
@@ -3981,6 +4011,10 @@
 				},
 				"parentToolCallId": {
 					"type": "string"
+				},
+				"rosterOnly": {
+					"type": "boolean",
+					"description": "Display in the Agent Hub only; cannot read its transcript or control the agent."
 				}
 			},
 			"required": [
@@ -7320,6 +7354,31 @@
 			},
 			"required": [
 				"text"
+			]
+		},
+		"GetSecretMentionsParams": {
+			"type": "object",
+			"properties": {
+				"sessionId": {
+					"type": "string"
+				}
+			},
+			"required": [
+				"sessionId"
+			]
+		},
+		"GetSecretMentionsResult": {
+			"type": "object",
+			"properties": {
+				"ids": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				}
+			},
+			"required": [
+				"ids"
 			]
 		},
 		"HostDictationStartParams": {

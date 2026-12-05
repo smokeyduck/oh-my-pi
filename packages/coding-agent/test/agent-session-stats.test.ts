@@ -3,6 +3,7 @@ import { type } from "@oh-my-pi/omptype";
 import type { AgentTool } from "@oh-my-pi/pi-agent-core";
 import type { AssistantMessage, Message, Model, ToolResultMessage, Usage } from "@oh-my-pi/pi-ai";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { estimateToolSchemaTokens } from "@oh-my-pi/pi-coding-agent/session/context-usage";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { createAssistantMessage } from "./helpers/agent-session-setup";
@@ -42,6 +43,48 @@ function appendUsage(manager: SessionManager, input: number, cost = input, extra
 
 describe("AgentSession session stats", () => {
 	afterEach(disposeTestSessions);
+
+	it("includes detached helper spend without billing a recorded task result twice", () => {
+		const manager = seeded([
+			reply("Recorded response", { usage: usage(2, 1, { cost: { ...zeroCost, total: 1 } }) }),
+			toolResult("worker-call", "Done", {
+				toolName: "task",
+				details: { usage: usage(1, 1, { cost: { ...zeroCost, total: 0.5 } }) },
+			}),
+		]);
+		const { session } = createTestSession({ sessionManager: manager });
+		const registry = AgentRegistry.global();
+		const rootSessionId = manager.getSessionId();
+		const refs = [
+			registry.register({
+				id: "stats-test-worker",
+				displayName: "Recorded worker",
+				kind: "sub",
+				session: null,
+				status: "parked",
+				history: { rootSessionId, directCost: 0.5 },
+			}),
+			registry.register({
+				id: "stats-test-helper",
+				displayName: "Detached helper",
+				kind: "main",
+				session: null,
+				status: "parked",
+				history: { rootSessionId, directCost: 0.25 },
+			}),
+		];
+		try {
+			expect(session.getSessionStats()).toMatchObject({
+				history: { cost: 1.5, subagentCost: 0.5 },
+				spend: { own: 1, subagents: 0.75 },
+			});
+			registry.unregister(refs[0].id, refs[0]);
+			registry.unregister(refs[1].id, refs[1]);
+			expect(session.getSessionStats().spend).toEqual({ own: 1, subagents: 0.5 });
+		} finally {
+			for (const ref of refs) registry.unregister(ref.id, ref);
+		}
+	});
 
 	it("includes non-transcript model usage without inflating message counts", () => {
 		const sessionManager = SessionManager.inMemory();

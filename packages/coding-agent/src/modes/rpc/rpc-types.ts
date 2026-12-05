@@ -574,6 +574,7 @@ export type RpcCommand =
 	// collide (the TUI counter is per-input-controller and can).
 	| { id?: string; type: "write_local_paste"; content: string }
 	| { id?: string; type: "protect_paste"; sessionId: string; text: string }
+	| { id?: string; type: "get_secret_mentions"; sessionId: string }
 
 	// Foreign session import (Claude/Codex → a fresh OMP session copy; the
 	// source data is never modified). `foreignId` is the `id` from
@@ -1459,6 +1460,8 @@ export interface RpcProviderInfo {
 	disabled: boolean;
 	/** Reason the auth policy blocks this provider, separately from user settings. */
 	pausedReason?: string;
+	/** Unix ms of an upcoming auth-policy pause. Re-read provider state at this time. */
+	scheduledPauseAt?: number;
 	/** Stored credentials can be removed even when the auth policy blocks their use. */
 	hasStoredCredentials?: boolean;
 	/** Base URL override, when configured. */
@@ -2177,6 +2180,8 @@ export interface RpcSubagentSnapshot {
 	/** Registry id of the spawning subagent for nested spawns; absent at the root. */
 	parentSubagentId?: string;
 	kind?: "sub" | "advisor";
+	/** A Hub status record, not an actionable agent or transcript reference. */
+	rosterOnly?: boolean;
 }
 
 export interface RpcAgentDefinitionInfo {
@@ -2797,6 +2802,7 @@ export type RpcResponse =
 			data: { name: string; url: string };
 	  }
 	| { id?: string; type: "response"; command: "protect_paste"; success: true; data: { text: string } }
+	| { id?: string; type: "response"; command: "get_secret_mentions"; success: true; data: { ids: string[] } }
 
 	// Foreign sessions
 	| {

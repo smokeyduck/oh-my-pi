@@ -377,6 +377,7 @@ export const stateDefs = {
 			"Calls whose billing frame never arrived; positive makes `nano` a lower bound.",
 		),
 	},
+	SessionUsdSpend: { own: "number", subagents: "number" },
 	SessionUsedModel: { provider: "string", model: "string" },
 	SessionStats: {
 		"sessionFile?": "string",
@@ -389,6 +390,7 @@ export const stateDefs = {
 		tokens: "TokenUsage",
 		premiumRequests: "number",
 		cost: "number",
+		"spend?": doc("SessionUsdSpend", "Cumulative USD spend of this session and its subagent tree, without overlap."),
 		"credits?": "SessionCredits",
 		"aiu?": doc("SessionAiu", "Server-reported AI credits of the session and its subagent tree."),
 		"routedModels?": "Record<string, number>",
@@ -433,6 +435,7 @@ export const stateDefs = {
 		lastUpdate: "number.integer",
 		"progress?": doc(JSON_OBJECT, "Raw `AgentProgress` record."),
 		"parentToolCallId?": "string",
+		"rosterOnly?": doc("boolean", "Display in the Agent Hub only; cannot read its transcript or control the agent."),
 	},
 	SubagentMessages: doc(
 		{

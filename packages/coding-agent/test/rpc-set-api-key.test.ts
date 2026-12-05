@@ -154,11 +154,11 @@ describe("RPC provider credentials", () => {
 			expect(before).toMatchObject({
 				success: true,
 				data: {
-					providers: expect.arrayContaining(
-						["minimax-cn", "yolo-auto", "inception"].map(id =>
-							expect.objectContaining({ id, loginAvailable: true, apiKeyLogin: true, authenticated: false }),
-						),
-					),
+					providers: expect.arrayContaining([
+						expect.objectContaining({ id: "minimax-cn", loginAvailable: true, apiKeyLogin: true, authenticated: false }),
+						expect.objectContaining({ id: "yolo-auto", loginAvailable: true, apiKeyLogin: true, authenticated: false, scheduledPauseAt: yoloShutdown }),
+						expect.objectContaining({ id: "inception", loginAvailable: true, apiKeyLogin: true, authenticated: false, scheduledPauseAt: inceptionShutdown }),
+					]),
 				},
 			});
 			for (const providerId of ["minimax-cn", "yolo-auto", "inception"]) {
@@ -195,6 +195,7 @@ describe("RPC provider credentials", () => {
 					pausedReason: expect.stringContaining("shut down"),
 					hasStoredCredentials: true,
 				});
+				expect(paused).not.toHaveProperty("scheduledPauseAt");
 				expect(catalog.data.providers.find(row => row.id === otherId)).toMatchObject({ authenticated: true });
 				expect(catalog.data.models.some(model => model.provider === providerId)).toBe(false);
 				const rejected = await call(`reject-${providerId}`, { type: "set_api_key", providerId, apiKey: secretKey });
@@ -215,6 +216,14 @@ describe("RPC provider credentials", () => {
 				expect(removed).toMatchObject({ success: true });
 				const remaining = await call(`remaining-${providerId}`, { type: "get_logout_accounts", providerId });
 				expect(remaining).toMatchObject({ success: true, data: { accounts: [] } });
+				const signedOut = await call(`signed-out-${providerId}`, { type: "get_providers" });
+				expect(signedOut).toMatchObject({
+					data: {
+						providers: expect.arrayContaining([
+							expect.objectContaining({ id: providerId, pausedReason: paused.pausedReason, loginAvailable: false }),
+						]),
+					},
+				});
 			}
 		} finally {
 			child.stdin.end();

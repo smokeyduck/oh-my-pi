@@ -179,7 +179,7 @@ export class SessionStatsTracker {
 	}
 
 	/** Returns aggregate message, token, and cost statistics for the session. */
-	getSessionStats(): SessionStats {
+	getSessionStats(): SessionStats & Required<Pick<SessionStats, "history">> {
 		const state = this.#host.agent.state;
 		let userMessages = 0;
 		let assistantMessages = 0;

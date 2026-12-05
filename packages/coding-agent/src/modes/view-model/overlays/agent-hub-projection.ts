@@ -287,7 +287,9 @@ export function aggregateCost<TRecord extends AgentRecordLike>(args: {
 		}
 		const live = cached?.cost !== undefined ? cached : undefined;
 		const retained = args.sessionCosts.get(ref);
-		const cost = projectRowMetrics(ref, observed, live, retained, session !== undefined)?.cost;
+		// Billing may be recorded without any roster metrics (for example, a detached helper).
+		const cost = live?.cost ?? ref.history?.directCost ?? retained?.cost ??
+			(progressMetrics(observed) ?? ref.history?.metrics)?.cost;
 		// Same precedence as cost: the live session, then the park-time snapshot, then the retained read.
 		const aiu = live?.aiu ?? ref.history?.directAiu ?? retained?.aiu;
 		if ((cost === undefined && aiu === undefined) || (session && countedSessions.has(session))) continue;

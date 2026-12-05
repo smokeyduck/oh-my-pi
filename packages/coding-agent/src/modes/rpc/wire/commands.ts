@@ -68,6 +68,12 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 		result: { text: "string" },
 	},
 	{
+		name: "get_secret_mentions",
+		doc: "List saved and current-session secret IDs for autocomplete, never credential values.",
+		params: { sessionId: "string" },
+		result: { ids: "string[]" },
+	},
+	{
 		name: "host_dictation_start",
 		doc: "Start dictation from host microphone audio.",
 		params: { "language?": doc("string", "Two-letter lowercase language code for this capture only.") },

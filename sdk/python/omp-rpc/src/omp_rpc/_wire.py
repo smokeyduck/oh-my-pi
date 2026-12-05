@@ -992,6 +992,12 @@ class SessionAiu:
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
+class SessionUsdSpend:
+    own: float
+    subagents: float
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
 class SessionUsedModel:
     provider: str
     model: str
@@ -1009,6 +1015,8 @@ class SessionStats:
     premium_requests: float
     cost: float
     session_file: str | None = None
+    spend: SessionUsdSpend | None = None
+    """Cumulative USD spend of this session and its subagent tree, without overlap."""
     credits: SessionCredits | None = None
     aiu: SessionAiu | None = None
     """Server-reported AI credits of the session and its subagent tree."""
@@ -1081,6 +1089,8 @@ class SubagentSnapshot:
     progress: JsonObject | None = None
     """Raw `AgentProgress` record."""
     parent_tool_call_id: str | None = None
+    roster_only: bool | None = None
+    """Display in the Agent Hub only; cannot read its transcript or control the agent."""
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
@@ -2008,6 +2018,11 @@ class ProtectPasteResult:
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
+class GetSecretMentionsResult:
+    ids: tuple[str, ...]
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
 class HostDictationStartResult:
     state: Literal["preparing", "recording", "transcribing", "idle"]
 
@@ -2713,6 +2728,14 @@ def parse_session_aiu(value: object, path: str = "SessionAiu") -> SessionAiu:
     )
 
 
+def parse_session_usd_spend(value: object, path: str = "SessionUsdSpend") -> SessionUsdSpend:
+    payload = expect_object(value, path)
+    return SessionUsdSpend(
+        own=required(payload, "own", decode_float, path),
+        subagents=required(payload, "subagents", decode_float, path),
+    )
+
+
 def parse_session_used_model(value: object, path: str = "SessionUsedModel") -> SessionUsedModel:
     payload = expect_object(value, path)
     return SessionUsedModel(
@@ -2734,6 +2757,7 @@ def parse_session_stats(value: object, path: str = "SessionStats") -> SessionSta
         premium_requests=required(payload, "premiumRequests", decode_float, path),
         cost=required(payload, "cost", decode_float, path),
         session_file=optional(payload, "sessionFile", decode_str, path),
+        spend=optional(payload, "spend", parse_session_usd_spend, path),
         credits=optional(payload, "credits", parse_session_credits, path),
         aiu=optional(payload, "aiu", parse_session_aiu, path),
         routed_models=optional(payload, "routedModels", record(decode_float), path),
@@ -2812,6 +2836,7 @@ def parse_subagent_snapshot(value: object, path: str = "SubagentSnapshot") -> Su
         session_file=optional(payload, "sessionFile", decode_str, path),
         progress=optional(payload, "progress", decode_json_object, path),
         parent_tool_call_id=optional(payload, "parentToolCallId", decode_str, path),
+        roster_only=optional(payload, "rosterOnly", decode_bool, path),
     )
 
 
@@ -3841,6 +3866,13 @@ def parse_protect_paste_result(value: object, path: str = "ProtectPasteResult") 
     )
 
 
+def parse_get_secret_mentions_result(value: object, path: str = "GetSecretMentionsResult") -> GetSecretMentionsResult:
+    payload = expect_object(value, path)
+    return GetSecretMentionsResult(
+        ids=required(payload, "ids", array(decode_str), path),
+    )
+
+
 def parse_host_dictation_start_result(value: object, path: str = "HostDictationStartResult") -> HostDictationStartResult:
     payload = expect_object(value, path)
     return HostDictationStartResult(
@@ -4074,6 +4106,12 @@ class WireClient:
         params["sessionId"] = session_id
         params["text"] = text
         return parse_protect_paste_result(self._command("protect_paste", params), "protect_paste")
+
+    def get_secret_mentions(self, session_id: str) -> GetSecretMentionsResult:
+        """List saved and current-session secret IDs for autocomplete, never credential values."""
+        params: dict[str, object] = {}
+        params["sessionId"] = session_id
+        return parse_get_secret_mentions_result(self._command("get_secret_mentions", params), "get_secret_mentions")
 
     def host_dictation_start(self, language: str | None = None) -> HostDictationStartResult:
         """Start dictation from host microphone audio."""
@@ -4923,6 +4961,7 @@ __all__ = [
     "FormTextBlock",
     "FormTextField",
     "FormUiRequest",
+    "GetSecretMentionsResult",
     "GetSessionLeaseResult",
     "Goal",
     "GoalModeState",
@@ -5009,6 +5048,7 @@ __all__ = [
     "SessionState",
     "SessionStats",
     "SessionTree",
+    "SessionUsdSpend",
     "SessionUsedModel",
     "SetEditorTextUiRequest",
     "SetStatusUiRequest",
@@ -5146,6 +5186,7 @@ __all__ = [
     "parse_form_text_block",
     "parse_form_text_field",
     "parse_form_ui_request",
+    "parse_get_secret_mentions_result",
     "parse_get_session_lease_result",
     "parse_goal",
     "parse_goal_mode_state",
@@ -5221,6 +5262,7 @@ __all__ = [
     "parse_session_state",
     "parse_session_stats",
     "parse_session_tree",
+    "parse_session_usd_spend",
     "parse_session_used_model",
     "parse_set_editor_text_ui_request",
     "parse_set_status_ui_request",

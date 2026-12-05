@@ -14,6 +14,7 @@ import { unregisterCustomApis } from "@oh-my-pi/pi-ai/api-registry";
 import { createMockModel, registerMockApi } from "@oh-my-pi/pi-ai/providers/mock";
 import { Effort } from "@oh-my-pi/pi-catalog/effort";
 import { closeModelCache } from "@oh-my-pi/pi-catalog/model-cache";
+import { cfgAutolearnEnabled } from "@oh-my-pi/pi-coding-agent/autolearn/settings";
 import type { Rule } from "@oh-my-pi/pi-coding-agent/capability/rule";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
@@ -23,6 +24,7 @@ import type { CustomTool } from "@oh-my-pi/pi-coding-agent/extensibility/custom-
 import type { PreparedExtension } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
 import { MCPManager } from "@oh-my-pi/pi-coding-agent/mcp/manager";
 import type { MCPStdioServerConfig } from "@oh-my-pi/pi-coding-agent/mcp/types";
+import { cfgMemoryBackend } from "@oh-my-pi/pi-coding-agent/memory-backend/settings";
 import { AgentLifecycleManager } from "@oh-my-pi/pi-coding-agent/registry/agent-lifecycle";
 import { type AgentRef, AgentRegistry, MAIN_AGENT_ID } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import type { CreateAgentSessionOptions } from "@oh-my-pi/pi-coding-agent/sdk";
@@ -35,6 +37,7 @@ import { type ExecutorOptions, runSubprocess } from "@oh-my-pi/pi-coding-agent/t
 import { createPersistedSubagentReviverFactory } from "@oh-my-pi/pi-coding-agent/task/persisted-revive";
 import { spawnRootSessionId } from "@oh-my-pi/pi-coding-agent/task/root-session";
 import { effortCeilingFor } from "@oh-my-pi/pi-coding-agent/thinking/levels";
+import { resolveBuiltinToolPlan } from "@oh-my-pi/pi-coding-agent/tools";
 import { __resetDirsFromEnvForTests, removeSyncWithRetries, removeWithRetries, setAgentDir } from "@oh-my-pi/pi-utils";
 import { manyToolName } from "../fixtures/many-tools-mcp";
 import { createInMemoryAuthStorage } from "../helpers/agent-session-setup";
@@ -194,6 +197,41 @@ describe("runSubprocess parent-discovery pass-through (issue #2190)", () => {
 
 		expect(result.exitCode).toBe(0);
 		expect(appendSessionInit).toHaveBeenCalledWith(expect.objectContaining({ tools: persisted }));
+	});
+
+	it("keeps recall and memory writes unavailable to a worker whose frontmatter disables memory", async () => {
+		const settings = Settings.isolated({ "memory.backend": "mnemopi", "autolearn.enabled": true });
+		const fields = parseAgentFields({ name: "quiet", description: "No memory", memory: false });
+		if (!fields) throw new Error("No agent definition");
+		const model = sonnet();
+		const { result, forwarded } = await spawnWith({
+			settings,
+			agent: { ...taskAgent, ...fields, model: [selectorOf(model)] },
+			modelRegistry: fakeModelRegistry(model),
+		});
+		expect(result.stderr).toBe("");
+		expect(result.exitCode).toBe(0);
+		const workerSettings = forwarded?.settings;
+		if (!workerSettings) throw new Error("No worker settings");
+		const plan = (sessionSettings: Settings) =>
+			resolveBuiltinToolPlan(
+				{
+					cwd: os.tmpdir(),
+					hasUI: false,
+					getSessionFile: () => null,
+					settings: sessionSettings,
+					taskDepth: 1,
+					enableLsp: false,
+					skipPythonPreflight: true,
+				},
+				["read"],
+			);
+		expect((await plan(settings)).names).toEqual(expect.arrayContaining(["read", "recall", "retain", "memory_edit"]));
+		const { names } = await plan(workerSettings);
+		for (const name of ["recall", "retain", "reflect", "memory_edit"]) expect(names).not.toContain(name);
+		expect(cfgMemoryBackend.get(workerSettings)).toBe("off");
+		expect(cfgAutolearnEnabled.get(workerSettings)).toBe(false);
+		expect(cfgAutolearnEnabled.get(settings)).toBe(true);
 	});
 
 	it("persists @advisor expanded against the spawning owner's roles so cold revival keeps its model", async () => {

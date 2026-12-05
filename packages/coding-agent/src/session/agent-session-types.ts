@@ -672,6 +672,8 @@ export interface SessionStats {
 	};
 	premiumRequests: number;
 	cost: number;
+	/** USD split across the entire session; includes registry-backed subagents without counting task usage twice. */
+	spend?: { own: number; subagents: number };
 	credits?: {
 		cost: number;
 		committedCost: number;

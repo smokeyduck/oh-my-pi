@@ -206,7 +206,7 @@ export interface SessionMirrorState {
  * extension-root provider on main.
  */
 export interface PublishedSessionState extends Omit<SessionMirrorState, "sessionStats" | "effectiveExtensionRoots"> {
-	/** `getSessionStats()` without `aiu`, whose subagent-tree part main sums from its registry. */
+	/** Transcript-only statistics; the main process owns the registry-backed totals. */
 	ownSessionStats: SessionStats;
 	/**
 	 * The session's extension roots: the provider itself when it is main's own

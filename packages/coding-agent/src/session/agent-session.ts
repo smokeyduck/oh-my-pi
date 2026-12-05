@@ -597,6 +597,7 @@ import { buildSessionMetadata } from "./session-metadata";
 import { SessionProviderBoundary, type SessionProviderBoundaryHost } from "./session-provider-boundary";
 import { SessionStatsTracker, type SessionStatsTrackerHost } from "./session-stats";
 import type { AiuTotals } from "./aiu-billing";
+import { sessionSpend } from "./session-spend";
 import { sessionTreeAiu, sumSubagentTreeCost } from "../modes/agent-hub-runtime";
 import type { AgentCostSnapshot, AgentTreeSpend } from "../modes/view-model/overlays/agent-hub-projection";
 import { registerPersistedSubagents } from "../registry/persisted-agents";
@@ -17669,12 +17670,16 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 */
 	getSessionStats(): SessionStats {
 		const stats = this.#stats.getSessionStats();
-		const aiu = this.getSessionAiu();
-		return aiu ? { ...stats, aiu } : stats;
+		const tree = this.getSubagentTreeSpend();
+		const { history } = stats;
+		stats.spend = sessionSpend(history.cost, history.subagentCost, tree.cost);
+		const aiu = sessionTreeAiu(history, tree);
+		if (aiu) stats.aiu = aiu;
+		return stats;
 	}
 
-	/** {@link getSessionStats} without `aiu`, the one part that reads the registry (see {@link getSessionAiu}). */
-	getSessionStatsWithoutAiu(): SessionStats {
+	/** Transcript-only statistics; the host owns registry-backed spend and AI credits. */
+	getTranscriptSessionStats(): SessionStats {
 		return this.#stats.getSessionStats();
 	}
 

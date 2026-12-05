@@ -202,7 +202,7 @@ import {
 	testRpcSshHost,
 } from "./rpc-operations";
 import { RpcOutputWriter, streamDeltaOf } from "./rpc-output";
-import { applyRpcProtectPaste, applyRpcWriteLocalPaste } from "./rpc-paste";
+import { applyRpcProtectPaste, applyRpcWriteLocalPaste, getRpcSecretMentions } from "./rpc-paste";
 import { RpcPlanApprovalController } from "./rpc-plan";
 import {
 	applyRpcDeletePluginSetting,
@@ -2829,8 +2829,10 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 		const authGeneration = session.modelRegistry.authStorage.credentials.generation;
 		await session.modelRegistry.authStorage.credentials.reload();
 		const authChanged = session.modelRegistry.authStorage.credentials.generation !== authGeneration;
-		session.modelRegistry.refreshInBackground(forceRefresh || authChanged ? "online" : "online-if-uncached");
-		const refresh = session.modelRegistry.awaitBackgroundRefresh();
+		const refresh = session.modelRegistry.refreshInBackground(
+			forceRefresh || authChanged ? "online" : "online-if-uncached",
+			forceRefresh ? { forceLocalProbe: true } : undefined,
+		);
 		const completed = await awaitDiscoveryBounded(refresh);
 		if (!completed) watchCatalogRefresh(refresh);
 		return modelCatalogSnapshot(!completed);
@@ -3881,14 +3883,28 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 				if (collabController.abortRemoteAgent(command.agentId)) {
 					return success(id, "abort_subagent", { ok: true });
 				}
-				return success(id, "abort_subagent", await applyRpcAbortSubagent(command.agentId));
+				return success(
+					id,
+					"abort_subagent",
+					await applyRpcAbortSubagent(command.agentId, {
+						sessionId: session.sessionManager.getSessionId(),
+						sessionFile: session.sessionFile,
+					}),
+				);
 			}
 
 			case "revive_subagent": {
 				if (collabController.reviveRemoteAgent(command.agentId)) {
 					return success(id, "revive_subagent", { ok: true });
 				}
-				return success(id, "revive_subagent", await applyRpcReviveSubagent(command.agentId));
+				return success(
+					id,
+					"revive_subagent",
+					await applyRpcReviveSubagent(command.agentId, {
+						sessionId: session.sessionManager.getSessionId(),
+						sessionFile: session.sessionFile,
+					}),
+				);
 			}
 
 			case "cancel_subagent": {
@@ -4261,6 +4277,18 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 						return error(id, command.type, "The paste could not be protected and was not inserted.");
 					}
 				});
+
+			case "get_secret_mentions": {
+				const unavailable = () => error(id, command.type, "Secret references are unavailable for this session.");
+				if (sessionChangesInProgress > 0 || shutdownState.requested) return unavailable();
+				try {
+					const data = await getRpcSecretMentions(session, command.sessionId);
+					if (sessionChangesInProgress > 0 || shutdownState.requested) return unavailable();
+					return success(id, command.type, data);
+				} catch {
+					return unavailable();
+				}
+			}
 
 			// =================================================================
 			// Bash

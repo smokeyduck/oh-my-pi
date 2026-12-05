@@ -1,6 +1,7 @@
 import * as fs from "node:fs/promises";
 import { isEnoent, logger } from "@oh-my-pi/pi-utils";
 import { type AgentRef, AgentRegistry, MAIN_AGENT_ID } from "../../registry/agent-registry";
+import { isSessionTreeRef } from "../../registry/persisted-agents";
 import type { AgentSessionHandle } from "../../session/agent-session-handle";
 import type { FileEntry, SessionMessageEntry } from "../../session/session-entries";
 import { parseSessionEntries } from "../../session/session-loader";
@@ -34,6 +35,7 @@ type RpcSubagentOutput = (frame: RpcSubagentFrame) => void;
 
 const MAX_RETAINED_TRANSCRIPT_REFERENCES = 256;
 const MAX_RETAINED_TERMINAL_SUBAGENTS = 256;
+export const RPC_ROSTER_ONLY_PREFIX = "roster-only:";
 
 /**
  * Snapshot statuses a bare AgentRegistry ref must never overwrite: finished
@@ -45,6 +47,26 @@ const MAX_RETAINED_TERMINAL_SUBAGENTS = 256;
  */
 const TERMINAL_SNAPSHOT_STATUSES: Record<string, true> = { completed: true, failed: true };
 const RESUMABLE_REF_STATUSES: Record<string, true> = { parked: true, aborted: true };
+
+/** A helper tree owned by a different transcript, not a controllable worker of this RPC session. */
+export function isRpcDetachedAgent(ref: AgentRef, rootSessionFile: string | undefined): boolean {
+	if (ref.history?.rootSessionId === undefined) return false;
+	if (ref.kind === "main") return true;
+	if (rootSessionFile && ref.sessionFile && !isSessionTreeRef(ref, rootSessionFile)) return true;
+	let parentId = ref.parentId;
+	if (!parentId || parentId === MAIN_AGENT_ID) return false;
+	const registry = AgentRegistry.global();
+	const seen = new Set<string>();
+	while (parentId && parentId !== MAIN_AGENT_ID && !seen.has(parentId)) {
+		seen.add(parentId);
+		const parent = registry.get(parentId);
+		// An in-tree transcript can still prove ownership after its parent was released.
+		if (!parent) return !rootSessionFile || !ref.sessionFile;
+		if (parent.kind === "main") return parent.history?.rootSessionId !== undefined;
+		parentId = parent.parentId;
+	}
+	return false;
+}
 
 function isSessionMessageEntry(entry: FileEntry): entry is SessionMessageEntry {
 	return entry.type === "message";
@@ -275,8 +297,36 @@ export class RpcSubagentRegistry {
 		// refs here as well; otherwise revive and read-only advisor transcripts
 		// are impossible to discover from a GUI attachment.
 		const agentRegistry = AgentRegistry.global();
+		const rootSessionId = this.#sessionId();
+		const rootSessionFile = this.#sessionFile();
 		for (const ref of agentRegistry.list()) {
-			if (ref.id === MAIN_AGENT_ID || ref.kind === "main") continue;
+			if (ref.id === MAIN_AGENT_ID) continue;
+			const recordRoot = ref.history?.rootSessionId;
+			if (isRpcDetachedAgent(ref, rootSessionFile)) {
+				if (rootSessionId === undefined || recordRoot !== rootSessionId) continue;
+				// Display only: the synthetic ID and no transcript path keep these
+				// entries distinct from workers owned by this RPC session.
+				const id = `${RPC_ROSTER_ONLY_PREFIX}${ref.id}`;
+				const parent = ref.parentId === undefined ? undefined : agentRegistry.get(ref.parentId);
+				snapshots.set(id, {
+					id,
+					index: fallbackIndex++,
+					agent: ref.history?.agent ?? ref.displayName,
+					status: ref.status,
+					live: ref.status === "running" ? agentRegistry.isRunning(ref) : undefined,
+					lastUpdate: ref.lastActivity,
+					spawnedAt: ref.createdAt,
+					parentSubagentId:
+						parent?.history?.rootSessionId === rootSessionId && isRpcDetachedAgent(parent, rootSessionFile)
+							? `${RPC_ROSTER_ONLY_PREFIX}${parent.id}`
+							: undefined,
+					rosterOnly: true,
+				});
+				continue;
+			}
+			if (ref.kind === "main" || (!rootSessionFile && recordRoot !== undefined && recordRoot !== rootSessionId)) {
+				continue;
+			}
 			if (this.#routingAttempts.has(ref.id)) continue;
 			// Session changes clear the RPC roster but deliberately keep process-
 			// global refs alive for lifecycle cleanup/history. Do not merge those

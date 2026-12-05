@@ -87,24 +87,26 @@ describe("buildRpcAgentDefinitions", () => {
 	});
 });
 
+const scope = { sessionId: "current", sessionFile: undefined };
+
 describe("applyRpcAbortSubagent", () => {
 	it("refuses the main agent", async () => {
-		expect(await applyRpcAbortSubagent(MAIN_AGENT_ID)).toEqual({ ok: false, reason: "main_agent" });
+		expect(await applyRpcAbortSubagent(MAIN_AGENT_ID, scope)).toEqual({ ok: false, reason: "main_agent" });
 	});
 
 	it("refuses unknown ids", async () => {
-		expect(await applyRpcAbortSubagent("ghost")).toEqual({ ok: false, reason: "not_found" });
+		expect(await applyRpcAbortSubagent("ghost", scope)).toEqual({ ok: false, reason: "not_found" });
 	});
 
 	it("refuses read-only advisor transcripts", async () => {
 		AgentRegistry.global().register({ id: "adv", displayName: "advisor", kind: "advisor", session: null });
-		expect(await applyRpcAbortSubagent("adv")).toEqual({ ok: false, reason: "advisor_readonly" });
+		expect(await applyRpcAbortSubagent("adv", scope)).toEqual({ ok: false, reason: "advisor_readonly" });
 	});
 
 	it("aborts a running subagent with the user-interrupt reason and releases it", async () => {
 		const session = stubSession();
 		AgentRegistry.global().register({ id: "sub1", displayName: "worker", kind: "sub", session });
-		const result = await applyRpcAbortSubagent("sub1");
+		const result = await applyRpcAbortSubagent("sub1", scope);
 		expect(result).toEqual({ ok: true });
 		expect(session.abort).toHaveBeenCalledWith({ reason: USER_INTERRUPT_LABEL });
 	});
@@ -118,7 +120,7 @@ describe("applyRpcAbortSubagent", () => {
 			session: null,
 			status: "aborted",
 		});
-		const result = await applyRpcAbortSubagent("sub2");
+		const result = await applyRpcAbortSubagent("sub2", scope);
 		expect(result).toEqual({ ok: true });
 		expect(session.abort).not.toHaveBeenCalled();
 	});
@@ -126,21 +128,21 @@ describe("applyRpcAbortSubagent", () => {
 
 describe("applyRpcReviveSubagent", () => {
 	it("refuses the main agent", async () => {
-		expect(await applyRpcReviveSubagent(MAIN_AGENT_ID)).toEqual({ ok: false, reason: "main_agent" });
+		expect(await applyRpcReviveSubagent(MAIN_AGENT_ID, scope)).toEqual({ ok: false, reason: "main_agent" });
 	});
 
 	it("refuses unknown ids", async () => {
-		expect(await applyRpcReviveSubagent("ghost")).toEqual({ ok: false, reason: "not_found" });
+		expect(await applyRpcReviveSubagent("ghost", scope)).toEqual({ ok: false, reason: "not_found" });
 	});
 
 	it("refuses read-only advisor transcripts", async () => {
 		AgentRegistry.global().register({ id: "adv", displayName: "advisor", kind: "advisor", session: null });
-		expect(await applyRpcReviveSubagent("adv")).toEqual({ ok: false, reason: "advisor_readonly" });
+		expect(await applyRpcReviveSubagent("adv", scope)).toEqual({ ok: false, reason: "advisor_readonly" });
 	});
 
 	it("is idempotent for a live agent", async () => {
 		AgentRegistry.global().register({ id: "sub1", displayName: "worker", kind: "sub", session: stubSession() });
-		expect(await applyRpcReviveSubagent("sub1")).toEqual({ ok: true });
+		expect(await applyRpcReviveSubagent("sub1", scope)).toEqual({ ok: true });
 	});
 
 	it("maps a parked agent with no reviver to not_parked", async () => {
@@ -152,6 +154,6 @@ describe("applyRpcReviveSubagent", () => {
 			sessionFile: "/tmp/nonexistent-session-file.jsonl",
 			status: "parked",
 		});
-		expect(await applyRpcReviveSubagent("sub2")).toEqual({ ok: false, reason: "not_parked" });
+		expect(await applyRpcReviveSubagent("sub2", scope)).toEqual({ ok: false, reason: "not_parked" });
 	});
 });

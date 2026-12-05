@@ -3569,6 +3569,12 @@ pub struct SessionAiu {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionUsdSpend {
+	pub own: f64,
+	pub subagents: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionUsedModel {
 	pub provider: String,
 	pub model: String,
@@ -3594,6 +3600,9 @@ pub struct SessionStats {
 	pub cost: f64,
 	#[serde(rename = "sessionFile", default, skip_serializing_if = "Option::is_none")]
 	pub session_file: Option<String>,
+	/// Cumulative USD spend of this session and its subagent tree, without overlap.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub spend: Option<SessionUsdSpend>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub credits: Option<SessionCredits>,
 	/// Server-reported AI credits of the session and its subagent tree.
@@ -3692,6 +3701,9 @@ pub struct SubagentSnapshot {
 	pub progress: Option<Map<String, Value>>,
 	#[serde(rename = "parentToolCallId", default, skip_serializing_if = "Option::is_none")]
 	pub parent_tool_call_id: Option<String>,
+	/// Display in the Agent Hub only; cannot read its transcript or control the agent.
+	#[serde(rename = "rosterOnly", default, skip_serializing_if = "Option::is_none")]
+	pub roster_only: Option<bool>,
 }
 
 /// Incremental subagent transcript read.
@@ -5784,6 +5796,17 @@ pub struct ProtectPasteResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GetSecretMentionsParams {
+	#[serde(rename = "sessionId")]
+	pub session_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GetSecretMentionsResult {
+	pub ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HostDictationStartParams {
 	/// Two-letter lowercase language code for this capture only.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -7247,6 +7270,23 @@ impl Command for ProtectPasteCommand {
 
 	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
 		serde_json::from_value::<ProtectPasteResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
+	}
+}
+
+/// List saved and current-session secret IDs for autocomplete, never credential values.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GetSecretMentionsCommand {
+	#[serde(rename = "sessionId")]
+	pub session_id: String,
+}
+
+impl Command for GetSecretMentionsCommand {
+	const NAME: &'static str = "get_secret_mentions";
+	const TIMEOUT_MS: Option<u64> = None;
+	type Output = GetSecretMentionsResult;
+
+	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+		serde_json::from_value::<GetSecretMentionsResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
 	}
 }
 

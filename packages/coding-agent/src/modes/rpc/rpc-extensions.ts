@@ -6,7 +6,7 @@
 import { resolveUsedFraction, type UsageReport } from "@oh-my-pi/pi-ai";
 import { listProvidersWithEnvKey } from "@oh-my-pi/pi-ai/env-api-key";
 import { getOAuthProviders, providerPauseReason } from "@oh-my-pi/pi-ai/oauth";
-import { authPolicyFor } from "@oh-my-pi/pi-catalog/compat/auth";
+import { authPolicyFor, authProviders } from "@oh-my-pi/pi-catalog/compat/auth";
 import { orderedSettings } from "../../config/all-settings";
 import { cfgDisabledProviders } from "../../config/model-settings";
 import { type AnySetting, lookup as lookupSetting } from "../../config/registry";
@@ -194,6 +194,12 @@ export function buildRpcProvidersResult(session: AgentSession): { providers: Rpc
 
 	// Collect all provider ids: those with models + registered login flows + those with auth.
 	const providerIds = new Set<string>([...modelCountByProvider.keys(), ...loginIds]);
+	// Keep scheduled shutdowns visible even if the provider has no stored credentials.
+	for (const policy of authProviders()) {
+		if (policy.disabled !== undefined && policy.disabledFrom !== undefined && providerPauseReason(policy.id)) {
+			providerIds.add(policy.id);
+		}
+	}
 
 	// Also include providers that have stored credentials but no models yet.
 	const providersWithStoredCredentials = new Set<string>();
@@ -209,8 +215,11 @@ export function buildRpcProvidersResult(session: AgentSession): { providers: Rpc
 	const disabledProviders = new Set(cfgDisabledProviders.get(session.settings));
 
 	const providers: RpcProviderInfo[] = [];
+	const now = Date.now();
 	for (const id of providerIds) {
 		const pausedReason = providerPauseReason(id);
+		const policy = authPolicyFor(id);
+		const deadline = policy?.disabled !== undefined ? policy.disabledFrom : undefined;
 		const authenticated = authStorage.keys.source(id) !== undefined;
 		const identity = authenticated ? authStorage.oauth.identity(id, session.sessionId) : undefined;
 		const loginAvailable = loginIds.has(id);
@@ -225,7 +234,7 @@ export function buildRpcProvidersResult(session: AgentSession): { providers: Rpc
 
 		providers.push({
 			id,
-			name: loginNameById.get(id) ?? (pausedReason === undefined ? id : (authPolicyFor(id)?.name ?? id)),
+			name: loginNameById.get(id) ?? (pausedReason === undefined ? id : (policy?.name ?? id)),
 			authenticated,
 			authKind,
 			account: identity?.email ?? identity?.accountId,
@@ -233,6 +242,7 @@ export function buildRpcProvidersResult(session: AgentSession): { providers: Rpc
 			apiKeyLogin,
 			disabled: disabledProviders.has(id),
 			...(pausedReason === undefined ? {} : { pausedReason }),
+			...(deadline !== undefined && deadline > now ? { scheduledPauseAt: deadline } : {}),
 			...(providersWithStoredCredentials.has(id) ? { hasStoredCredentials: true } : {}),
 			baseUrl: session.modelRegistry.getProviderBaseUrl(id),
 			modelCount: modelCountByProvider.get(id) ?? 0,

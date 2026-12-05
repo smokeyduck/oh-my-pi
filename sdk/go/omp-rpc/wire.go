@@ -3509,6 +3509,27 @@ func (v *SessionAiu) decodeFrom(raw map[string]json.RawMessage) error {
 	return nil
 }
 
+type SessionUsdSpend struct {
+	Own       float64 `json:"own"`
+	Subagents float64 `json:"subagents"`
+}
+
+func (v *SessionUsdSpend) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "SessionUsdSpend", v.decodeFrom)
+}
+
+func (v *SessionUsdSpend) decodeFrom(raw map[string]json.RawMessage) error {
+	var out SessionUsdSpend
+	d := fieldDecoder{raw: raw, owner: "SessionUsdSpend"}
+	d.required("own", &out.Own)
+	d.required("subagents", &out.Subagents)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
 type SessionUsedModel struct {
 	Provider string `json:"provider"`
 	Model    string `json:"model"`
@@ -3531,17 +3552,19 @@ func (v *SessionUsedModel) decodeFrom(raw map[string]json.RawMessage) error {
 }
 
 type SessionStats struct {
-	SessionID         string          `json:"sessionId"`
-	UserMessages      int64           `json:"userMessages"`
-	AssistantMessages int64           `json:"assistantMessages"`
-	ToolCalls         int64           `json:"toolCalls"`
-	ToolResults       int64           `json:"toolResults"`
-	TotalMessages     int64           `json:"totalMessages"`
-	Tokens            TokenUsage      `json:"tokens"`
-	PremiumRequests   float64         `json:"premiumRequests"`
-	Cost              float64         `json:"cost"`
-	SessionFile       *string         `json:"sessionFile,omitempty"`
-	Credits           *SessionCredits `json:"credits,omitempty"`
+	SessionID         string     `json:"sessionId"`
+	UserMessages      int64      `json:"userMessages"`
+	AssistantMessages int64      `json:"assistantMessages"`
+	ToolCalls         int64      `json:"toolCalls"`
+	ToolResults       int64      `json:"toolResults"`
+	TotalMessages     int64      `json:"totalMessages"`
+	Tokens            TokenUsage `json:"tokens"`
+	PremiumRequests   float64    `json:"premiumRequests"`
+	Cost              float64    `json:"cost"`
+	SessionFile       *string    `json:"sessionFile,omitempty"`
+	// Cumulative USD spend of this session and its subagent tree, without overlap.
+	Spend   *SessionUsdSpend `json:"spend,omitempty"`
+	Credits *SessionCredits  `json:"credits,omitempty"`
 	// Server-reported AI credits of the session and its subagent tree.
 	Aiu          *SessionAiu        `json:"aiu,omitempty"`
 	RoutedModels map[string]float64 `json:"routedModels,omitempty"`
@@ -3571,6 +3594,7 @@ func (v *SessionStats) decodeFrom(raw map[string]json.RawMessage) error {
 	d.required("premiumRequests", &out.PremiumRequests)
 	d.required("cost", &out.Cost)
 	d.optional("sessionFile", &out.SessionFile)
+	d.optional("spend", &out.Spend)
 	d.optional("credits", &out.Credits)
 	d.optional("aiu", &out.Aiu)
 	d.optional("routedModels", &out.RoutedModels)
@@ -3738,6 +3762,8 @@ type SubagentSnapshot struct {
 	// Raw `AgentProgress` record.
 	Progress         map[string]json.RawMessage `json:"progress,omitempty"`
 	ParentToolCallID *string                    `json:"parentToolCallId,omitempty"`
+	// Display in the Agent Hub only; cannot read its transcript or control the agent.
+	RosterOnly *bool `json:"rosterOnly,omitempty"`
 }
 
 func (v *SubagentSnapshot) UnmarshalJSON(data []byte) error {
@@ -3759,6 +3785,7 @@ func (v *SubagentSnapshot) decodeFrom(raw map[string]json.RawMessage) error {
 	d.optional("sessionFile", &out.SessionFile)
 	d.optional("progress", &out.Progress)
 	d.optional("parentToolCallId", &out.ParentToolCallID)
+	d.optional("rosterOnly", &out.RosterOnly)
 	if d.err != nil {
 		return d.err
 	}
@@ -8381,6 +8408,25 @@ func (v *ProtectPasteResult) decodeFrom(raw map[string]json.RawMessage) error {
 	return nil
 }
 
+type GetSecretMentionsResult struct {
+	Ids []string `json:"ids"`
+}
+
+func (v *GetSecretMentionsResult) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "GetSecretMentionsResult", v.decodeFrom)
+}
+
+func (v *GetSecretMentionsResult) decodeFrom(raw map[string]json.RawMessage) error {
+	var out GetSecretMentionsResult
+	d := fieldDecoder{raw: raw, owner: "GetSecretMentionsResult"}
+	d.required("ids", &out.Ids)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
 type HostDictationStartResult struct {
 	State HostDictationStartResultState `json:"state"`
 }
@@ -9186,6 +9232,18 @@ type ProtectPasteCommand struct {
 func (c Commands) ProtectPaste(ctx context.Context, p ProtectPasteCommand) (ProtectPasteResult, error) {
 	var out ProtectPasteResult
 	err := c.call(ctx, "protect_paste", p, 0, &out)
+	return out, err
+}
+
+// GetSecretMentionsCommand holds the parameters of "get_secret_mentions".
+type GetSecretMentionsCommand struct {
+	SessionID string `json:"sessionId"`
+}
+
+// GetSecretMentions sends "get_secret_mentions": List saved and current-session secret IDs for autocomplete, never credential values.
+func (c Commands) GetSecretMentions(ctx context.Context, p GetSecretMentionsCommand) (GetSecretMentionsResult, error) {
+	var out GetSecretMentionsResult
+	err := c.call(ctx, "get_secret_mentions", p, 0, &out)
 	return out, err
 }
 

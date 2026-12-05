@@ -3,7 +3,11 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { applyRpcProtectPaste, applyRpcWriteLocalPaste } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-paste";
+import {
+	applyRpcProtectPaste,
+	applyRpcWriteLocalPaste,
+	getRpcSecretMentions,
+} from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-paste";
 import { SessionSecrets } from "@oh-my-pi/pi-coding-agent/secrets/session-secrets";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 
@@ -82,6 +86,9 @@ describe("applyRpcProtectPaste", () => {
 			get obfuscator() {
 				return secrets.obfuscator;
 			},
+			get userSecretStore() {
+				return secrets.store;
+			},
 			registerNamedSecret: secrets.register.bind(secrets),
 		} as unknown as AgentSession;
 		return { session, secrets };
@@ -113,5 +120,25 @@ describe("applyRpcProtectPaste", () => {
 		const { session, secrets } = sessionWithSecrets("auto");
 		await expect(applyRpcProtectPaste(session, "previous-session", clipboard)).rejects.toThrow("different session");
 		expect(secrets.obfuscator).toBeUndefined();
+	});
+
+	it("returns only saved IDs and this session's temporary IDs for secret completion", async () => {
+		const { session, secrets } = sessionWithSecrets("auto");
+		const other = sessionWithSecrets("auto");
+		try {
+			const store = await secrets.store;
+			store.set("saved-key", "not-present-in-the-rpc-result");
+			await secrets.register("local-key", value, { ephemeral: true });
+			await other.secrets.register("other-session-key", "temporary-other-value", { ephemeral: true });
+			expect(await getRpcSecretMentions(session, session.sessionId)).toEqual({ ids: ["local-key", "saved-key"] });
+			store.delete("saved-key");
+			expect(await getRpcSecretMentions(session, session.sessionId)).toEqual({ ids: ["local-key"] });
+			await expect(getRpcSecretMentions(session, "replaced-session")).rejects.toThrow("different session");
+			const disabled = sessionWithSecrets("off");
+			expect(await getRpcSecretMentions(disabled.session, disabled.session.sessionId)).toEqual({ ids: [] });
+		} finally {
+			secrets.dispose();
+			other.secrets.dispose();
+		}
 	});
 });

@@ -24,9 +24,24 @@ import type { AgentSession } from "../../session/agent-session";
 import { USER_INTERRUPT_LABEL } from "../../session/messages";
 import { discoverAgents } from "../../task/discovery";
 import { resolveAgentPrewalkDefault } from "../../task/prewalk";
+import { isRpcDetachedAgent, RPC_ROSTER_ONLY_PREFIX } from "./rpc-subagents";
 import type { RpcAgentDefinitionsResult } from "./rpc-types";
 
 export type RpcSubagentActionReason = "advisor_readonly" | "main_agent" | "not_found" | "not_parked" | "abort_failed";
+
+interface RpcSubagentActionScope {
+	sessionId: string;
+	sessionFile: string | undefined;
+}
+
+function findActionableRef(agentId: string, scope: RpcSubagentActionScope) {
+	if (agentId.startsWith(RPC_ROSTER_ONLY_PREFIX)) return undefined;
+	const ref = AgentRegistry.global().get(agentId);
+	if (!ref || ref.kind === "main" || isRpcDetachedAgent(ref, scope.sessionFile)) return undefined;
+	const recordRoot = ref.history?.rootSessionId;
+	if (!scope.sessionFile && recordRoot !== undefined && recordRoot !== scope.sessionId) return undefined;
+	return ref;
+}
 
 export interface RpcSubagentActionResult {
 	ok: boolean;
@@ -105,9 +120,9 @@ export async function buildRpcAgentDefinitions(session: AgentSession): Promise<R
 	};
 }
 
-export async function applyRpcAbortSubagent(agentId: string): Promise<RpcSubagentActionResult> {
+export async function applyRpcAbortSubagent(agentId: string, scope: RpcSubagentActionScope): Promise<RpcSubagentActionResult> {
 	if (agentId === MAIN_AGENT_ID) return { ok: false, reason: "main_agent" };
-	const ref = AgentRegistry.global().get(agentId);
+	const ref = findActionableRef(agentId, scope);
 	if (!ref) return { ok: false, reason: "not_found" };
 	if (ref.kind === "advisor") return { ok: false, reason: "advisor_readonly" };
 	try {
@@ -121,9 +136,9 @@ export async function applyRpcAbortSubagent(agentId: string): Promise<RpcSubagen
 	}
 }
 
-export async function applyRpcReviveSubagent(agentId: string): Promise<RpcSubagentActionResult> {
+export async function applyRpcReviveSubagent(agentId: string, scope: RpcSubagentActionScope): Promise<RpcSubagentActionResult> {
 	if (agentId === MAIN_AGENT_ID) return { ok: false, reason: "main_agent" };
-	const ref = AgentRegistry.global().get(agentId);
+	const ref = findActionableRef(agentId, scope);
 	if (!ref) return { ok: false, reason: "not_found" };
 	if (ref.kind === "advisor") return { ok: false, reason: "advisor_readonly" };
 	try {

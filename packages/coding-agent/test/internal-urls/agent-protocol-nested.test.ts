@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from "bun:test";
+import { afterEach, expect, it, spyOn } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { TempDir } from "@oh-my-pi/pi-utils";
@@ -6,9 +6,12 @@ import { Settings } from "../../src/config/settings";
 import { AgentProtocolHandler } from "../../src/internal-urls/agent-protocol";
 import { InternalUrlRouter } from "../../src/internal-urls/router";
 import { resetRegisteredArtifactDirsForTests } from "../../src/internal-urls/registry-helpers";
+import { bindAgentMesh } from "../../src/irc/mesh";
+import { AgentMesh } from "../../src/irc/mesh-link";
 import { AgentRegistry } from "../../src/registry/agent-registry";
 import type { AgentSession } from "../../src/session/agent-session";
 import { ArtifactManager } from "../../src/session/artifacts";
+import { LeanSessionKit } from "../helpers/sdk-lean-session";
 
 afterEach(() => {
 	AgentRegistry.resetGlobalForTests();
@@ -162,6 +165,36 @@ it("agent:// marks a published output as the previous run while the agent stream
 	const settled = await handler.resolve(new URL("agent://Visuals") as never);
 	expect(settled.content).toBe(published);
 	expect((await router.target("agent://Visuals"))?.kind).toBe("file");
+});
+
+it("shows the advertised peer working directory, persisted session, and activity in both formats", async () => {
+	await using kit = new LeanSessionKit("@omp-peer-roster-");
+	const session = await kit.start({ settings: Settings.isolated({ "task.crossInstance": true }) });
+	const peer = {
+		pid: process.pid + 1,
+		project: kit.dir.path(),
+		cwd: kit.dir.join("moved-workspace"),
+		sessionId: "peer-session",
+		sessionFile: kit.dir.join("peer.jsonl"),
+		lastActivity: Date.now() - 30_000,
+		status: "running" as const,
+		agents: [],
+	};
+	const peers = spyOn(AgentMesh.prototype, "peers").mockReturnValue([peer]);
+	const cleanup = bindAgentMesh(kit.dir.path(), session.settings, session);
+	try {
+		const handler = new AgentProtocolHandler();
+		const context = { settings: session.settings };
+		const markdown = await handler.resolve(new URL("agent://peers") as never, context);
+		expect(markdown.contentType).toBe("text/markdown");
+		expect(markdown.content).toContain(`cwd ${peer.cwd} · session ${peer.sessionFile} · last activity`);
+		const json = await handler.resolve(new URL("agent://peers?json") as never, context);
+		expect(json.contentType).toBe("application/json");
+		expect(JSON.parse(json.content)).toEqual([{ ...peer, title: null }]);
+	} finally {
+		cleanup();
+		peers.mockRestore();
+	}
 });
 
 it("does not list peer instances to a subagent with peer messaging off (#20963)", async () => {

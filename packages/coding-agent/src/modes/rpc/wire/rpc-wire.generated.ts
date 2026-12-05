@@ -806,6 +806,11 @@ export interface SessionAiu {
 	unknownCalls: number;
 }
 
+export interface SessionUsdSpend {
+	own: number;
+	subagents: number;
+}
+
 export interface SessionUsedModel {
 	provider: string;
 	model: string;
@@ -822,6 +827,8 @@ export interface SessionStats {
 	premiumRequests: number;
 	cost: number;
 	sessionFile?: string;
+	/** Cumulative USD spend of this session and its subagent tree, without overlap. */
+	spend?: SessionUsdSpend;
 	credits?: SessionCredits;
 	/** Server-reported AI credits of the session and its subagent tree. */
 	aiu?: SessionAiu;
@@ -887,6 +894,8 @@ export interface SubagentSnapshot {
 	/** Raw `AgentProgress` record. */
 	progress?: Record<string, unknown>;
 	parentToolCallId?: string;
+	/** Display in the Agent Hub only; cannot read its transcript or control the agent. */
+	rosterOnly?: boolean;
 }
 
 /** Incremental subagent transcript read. */
@@ -1888,6 +1897,14 @@ export interface ProtectPasteResult {
 	text: string;
 }
 
+export interface GetSecretMentionsParams {
+	sessionId: string;
+}
+
+export interface GetSecretMentionsResult {
+	ids: string[];
+}
+
 export interface HostDictationStartParams {
 	/** Two-letter lowercase language code for this capture only. */
 	language?: string;
@@ -2339,6 +2356,7 @@ export interface RpcWireCommands {
 	steer: { params: SteerParams; result: undefined };
 	follow_up: { params: FollowUpParams; result: undefined };
 	protect_paste: { params: ProtectPasteParams; result: ProtectPasteResult };
+	get_secret_mentions: { params: GetSecretMentionsParams; result: GetSecretMentionsResult };
 	host_dictation_start: { params: HostDictationStartParams; result: HostDictationStartResult };
 	remove_queued_message: { params: RemoveQueuedMessageParams; result: RemoveQueuedMessageResult };
 	promote_queued_message: { params: PromoteQueuedMessageParams; result: PromoteQueuedMessageResult };

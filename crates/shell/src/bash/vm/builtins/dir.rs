@@ -31,15 +31,16 @@ fn physical(ctx: &mut Ctx<'_, '_>, o: &Opts<'_>) -> Result<bool, Need> {
 
 /// `dir` made absolute against `cwd` with `.` and `..` resolved textually
 /// (`cd -L`). A URL path ([`url_root_len`]) keeps its `scheme://` root, which
-/// `..` never climbs above. On Windows an MSYS drive alias (`/c/x`) is the
-/// drive path it names.
+/// `..` never climbs above. On Windows, an MSYS drive alias names its drive;
+/// other POSIX absolute names stay in POSIX form for the filesystem host.
 pub fn logical(cwd: &[u8], dir: &[u8]) -> BString {
 	#[cfg(windows)]
 	let drive_path = crate::bash::fs::msys_drive_path(dir);
 	#[cfg(windows)]
 	let dir: &[u8] = drive_path.as_deref().map_or(dir, Vec::as_slice);
 	#[cfg(windows)]
-	if url_root_len(dir).is_none()
+	if (!dir.starts_with(b"/") || dir.starts_with(b"//"))
+		&& url_root_len(dir).is_none()
 		&& let (Ok(cwd), Ok(dir)) = (cwd.to_path(), dir.to_path())
 		&& (matches!(cwd.components().next(), Some(std::path::Component::Prefix(_)))
 			|| matches!(dir.components().next(), Some(std::path::Component::Prefix(_))))
@@ -399,6 +400,9 @@ mod tests {
 		assert_eq!(logical(b"virtual://dir", br"C:\work\..\target"), br"C:\target".as_slice());
 		assert_eq!(logical(b"virtual://dir", br"\\server\share\a"), br"\\server\share\a".as_slice());
 		assert_eq!(logical(br"C:\work", b"/d/other/../target"), br"D:\target".as_slice());
+		assert_eq!(logical(br"C:\work", b"/tmp/sub/../."), "/tmp");
+		assert_eq!(logical(br"C:\work", b"/usr/bin"), "/usr/bin");
+		assert_eq!(logical(br"C:\work", br"\target"), br"C:\target".as_slice());
 	}
 
 	#[test]

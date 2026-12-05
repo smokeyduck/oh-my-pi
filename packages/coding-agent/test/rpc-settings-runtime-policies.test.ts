@@ -17,13 +17,14 @@ test("rpc-ui scopes mounted MCP tools across startup and mutations and reports o
 		env: { SRV_NAME: name },
 		enabled,
 	});
+	const otherPlatform = process.platform === "win32" ? "linux" : "win32";
 	const lsp = { projectConfig: false, localBinaries: false, workspaceDiagnostics: false };
 	await Promise.all([
 		Bun.write(
 			path.join(agent, "config.yml"),
 			Bun.YAML.stringify({
 				enabledModels: ["__no_model__"],
-				mcp: { allowedServers: ["alpha"], shared: false, startupTimeoutMs: 0 },
+				mcp: { allowedServers: ["alpha", "elsewhere"], shared: false, startupTimeoutMs: 0 },
 				lsp,
 			}),
 		),
@@ -36,7 +37,12 @@ test("rpc-ui scopes mounted MCP tools across startup and mutations and reports o
 		Bun.write(
 			path.join(project, "mcp.json"),
 			JSON.stringify({
-				mcpServers: { alpha: server("alpha"), beta: server("beta", false), excluded: server("excluded") },
+				mcpServers: {
+					alpha: server("alpha"),
+					beta: server("beta", false),
+					excluded: server("excluded"),
+					elsewhere: { ...server("elsewhere"), platforms: [otherPlatform] },
+				},
 			}),
 		),
 	]);
@@ -136,6 +142,12 @@ test("rpc-ui scopes mounted MCP tools across startup and mutations and reports o
 			status: "disconnected",
 			toolCount: 0,
 		});
+		expect(initialMcp.servers.find(server => server.name === "elsewhere")).toMatchObject({
+			status: "disconnected",
+			toolCount: 0,
+			platformSkipReason: `configured for ${otherPlatform}, not ${process.platform}`,
+		});
+		expect(initialMcp.servers.find(server => server.name === "excluded")).not.toHaveProperty("platformSkipReason");
 
 		const enabled = await rpc({ type: "mcp_action", action: "enable", name: "beta" });
 		expect(enabled.data.status).toBe("disconnected");

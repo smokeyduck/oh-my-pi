@@ -1284,6 +1284,7 @@ export class TurnRecovery {
 				success: false,
 				attempt: this.#retryAttempt > 0 ? this.#retryAttempt : attempts,
 				finalError,
+				outputDiscarded: true,
 			});
 			this.#clearPendingRetryErrors();
 			this.#retryAttempt = 0;

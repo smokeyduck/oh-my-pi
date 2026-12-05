@@ -174,6 +174,10 @@ export async function buildRpcMcpServersResult(session: AgentSession): Promise<R
 			names.add(name);
 		}
 	}
+	const drops = manager?.getBuiltinDrops();
+	for (const [name, drop] of drops ?? []) {
+		if (drop.kind === "platform") names.add(name);
+	}
 
 	const authStorage = session.modelRegistry.authStorage;
 	await authStorage?.credentials.poll();
@@ -187,6 +191,7 @@ export async function buildRpcMcpServersResult(session: AgentSession): Promise<R
 		const scope = projectConfig.mcpServers?.[name] ? "project" : userConfig.mcpServers?.[name] ? "user" : undefined;
 		const status = manager?.getConnectionStatus(name) ?? "disconnected";
 		const connectError = status === "disconnected" ? manager?.getLastConnectError(name) : undefined;
+		const drop = status === "disconnected" ? drops?.get(name) : undefined;
 		const challenged =
 			connectError &&
 			(config?.type === "http" || config?.type === "sse") &&
@@ -217,6 +222,7 @@ export async function buildRpcMcpServersResult(session: AgentSession): Promise<R
 			...(config && "url" in config && config.url ? { url: config.url } : {}),
 			authState,
 			...(connectError ? { lastError: connectError } : {}),
+			...(drop?.kind === "platform" ? { platformSkipReason: drop.reason } : {}),
 		});
 	}
 	servers.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));

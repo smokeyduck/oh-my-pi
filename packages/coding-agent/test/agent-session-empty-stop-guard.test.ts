@@ -193,7 +193,7 @@ describe("AgentSession empty stop guard", () => {
 		expect(h.session.sessionManager.getEntries().at(-1)).toMatchObject(discardMarker);
 		expect(h.session.getContextUsage()?.tokens).toBeLessThan(10_000);
 		expect(h.retryStarts).toEqual([]);
-		expect(h.retryEnds).toEqual([expect.objectContaining({ success: false, attempt: 3 })]);
+		expect(h.retryEnds).toEqual([expect.objectContaining({ success: false, attempt: 3, outputDiscarded: true })]);
 		expect(h.retryEnds[0]?.finalError).toContain(finalError);
 		expect([h.session.isRetrying, h.session.retryAttempt]).toEqual([false, 0]);
 

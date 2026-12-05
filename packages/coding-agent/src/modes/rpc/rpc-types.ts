@@ -1718,6 +1718,8 @@ export interface RpcMcpServerInfo {
 	url?: string;
 	/** Last runtime connection failure, omitted once connected. */
 	lastError?: string;
+	/** Set when discovery skipped this server because its configured platforms exclude this OS. */
+	platformSkipReason?: string;
 	/**
 	 * OAuth credential state derived from the config and stored credentials:
 	 * "none" (no OAuth configured), "authorized" (usable credential or static

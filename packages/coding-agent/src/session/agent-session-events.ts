@@ -88,6 +88,8 @@ export type AgentSessionEvent =
 			success: boolean;
 			attempt: number;
 			finalError?: string;
+			/** The terminal reply is discarded, so the transcript will not show its error. */
+			outputDiscarded?: true;
 			retryErrors?: RetryErrorUpdate[];
 	  }
 	| ({ type: "cache_warming_start" } & CacheWarmingRefreshStart)

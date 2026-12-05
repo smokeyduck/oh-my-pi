@@ -548,7 +548,7 @@ export type RpcCommand =
 			audioBase64: string;
 			mimeType: string;
 	  }
-	| { id?: string; type: "synthesize_speech"; text: string }
+	| { id?: string; type: "synthesize_speech"; text: string; language?: string }
 
 	// Turn recovery (TUI /retry parity): retry the last failed assistant turn.
 	// Separate from abort_retry (which cancels a scheduled auto-retry).
@@ -3609,8 +3609,8 @@ export type RpcResponse =
 			data: { messages: AgentMessage[] };
 	  }
 
-	// Voice (speech in/out). `synthesize_speech` returns the local TTS model's
-	// output as a base64 WAV (PCM16) buffer for host-side playback.
+	// Voice (speech in/out). `synthesize_speech` returns a base64 WAV buffer
+	// for host-side playback.
 	| {
 			id?: string;
 			type: "response";

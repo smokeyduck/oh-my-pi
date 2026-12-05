@@ -15,6 +15,7 @@ import {
 	requestRpcInput,
 	requestRpcSelect,
 } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-mode";
+import { encodeWav } from "@oh-my-pi/pi-coding-agent/tts/wav";
 import { isRecord, readJsonl, TempDir } from "@oh-my-pi/pi-utils";
 
 type Frame = Record<string, unknown>;
@@ -1367,6 +1368,176 @@ describe("RPC ask dialog", () => {
 		expect(await result).toBeUndefined();
 		expect(onTimeout).not.toHaveBeenCalled();
 	});
+
+	it.each([false, true])("keeps ask dialogs working with host speech ownership set to %s", async hostOwnsSpeech => {
+		await using temp = await TempDir.create("@rpc-ask-host-speech-");
+		const extensionPath = temp.join("scripted-ask.ts");
+		const marker = temp.join("core-speech-started");
+		await Promise.all([
+			Bun.write(temp.join("agent", "config.yml"), "speech:\n  enabled: true\n"),
+			Bun.write(
+				extensionPath,
+				`${scriptedAskProvider}
+import * as fs from "node:fs";
+import { ttsClient } from ${JSON.stringify(path.join(SRC, "tts/tts-client.ts"))};
+ttsClient.synthesizeStream = () => {
+	fs.writeFileSync(${JSON.stringify(marker)}, "stream opened");
+	return { push() {}, end() {}, chunks: [] };
+};
+ttsClient.synthesize = async model => model === "phonon-31m"
+	? { pcm: new Float32Array([0, 0.5, -0.5]), sampleRate: 24000 }
+	: null;
+`,
+			),
+		]);
+		const child = Bun.spawn(
+			[process.execPath, CLI, "--trusted-extension", extensionPath, "--mode", "rpc-ui", "--no-session"],
+			{
+				cwd: temp.path(),
+				env: { ...childEnv(temp), WISA_STUDIO_HOST_SPEECH: hostOwnsSpeech ? "1" : undefined },
+				stdin: "pipe",
+				stdout: "pipe",
+				stderr: "pipe",
+				timeout: 15_000,
+			},
+		);
+		const client = rpcClient(child, frame => (frame.method === "form" ? { data: { db: "pg" } } : undefined));
+		try {
+			expect(
+				await client.request({ type: "set_model", id: "model", provider: "scripted", modelId: "ask" }),
+			).toMatchObject({ success: true });
+			await client.request(
+				{
+					type: "prompt",
+					id: "typed",
+					message: JSON.stringify({ html: '<form><p>Which database?</p><input name="db" type="text"></form>' }),
+				},
+				"prompt_result",
+			);
+			expect(client.frames.find(frame => frame.type === "tool_execution_end" && frame.toolName === "ask")).toMatchObject({
+				result: { details: { answers: [{ name: "db", answer: "pg" }] } },
+			});
+			expect(await Bun.file(marker).exists()).toBe(!hostOwnsSpeech);
+			if (hostOwnsSpeech) {
+				expect(
+					await client.request({ type: "get_settings", id: "settings", paths: ["speech.enabled"] }),
+				).toMatchObject({ data: { values: { "speech.enabled": true } } });
+				const wav = encodeWav(new Float32Array([0, 0.5, -0.5]), 24_000);
+				expect(await client.request({ type: "synthesize_speech", id: "legacy", text: "English" })).toMatchObject({
+					success: true,
+					data: { audioBase64: Buffer.from(wav).toString("base64"), mimeType: "audio/wav" },
+				});
+				expect(
+					await client.request({ type: "synthesize_speech", id: "local-vi", text: "Chào", language: "vi" }),
+				).toMatchObject({ success: false, code: "tts_unsupported_language" });
+			}
+		} finally {
+			await client.close();
+		}
+	}, 20_000);
+
+	it("uses only the trusted primary cloud speech model and surfaces provider errors", async () => {
+		await using temp = await TempDir.create("@rpc-cloud-speech-");
+		const wav = Buffer.from(encodeWav(new Float32Array([0, 0.25]), 24_000));
+		const requests: { path: string; auth: string | null; body: unknown }[] = [];
+		using server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			async fetch(request) {
+				requests.push({
+					path: new URL(request.url).pathname,
+					auth: request.headers.get("authorization"),
+					body: await request.json(),
+				});
+				if (requests.length === 2) return new Response("speech blocked by provider", { status: 400 });
+				return new Response(wav, { headers: { "Content-Type": "audio/wav" } });
+			},
+		});
+		const configPath = temp.join("agent", "config.yml");
+		const projectPath = temp.join(".omp", "config.yml");
+		const overlayPath = temp.join("overlay.yml");
+		await Bun.write(
+			temp.join("agent", "models.yml"),
+			JSON.stringify({
+				providers: {
+					speechgw: {
+						baseUrl: new URL("/v1", server.url).href,
+						api: "openai-completions",
+						apiKey: "fixture-speech-key",
+						models: [{ id: "speak", api: "xai-tts", voice: "eve", speechFormats: ["wav"] }],
+					},
+				},
+			}),
+		);
+		const trustedRole = { modelRoles: { speech: "speechgw/speak" } };
+		const optIn = { speech: { cloud: true } };
+		const command = { type: "synthesize_speech", text: "  Chào bạn  ", language: "vi" };
+		const scenarios = [
+			{ name: "no opt-in", global: trustedRole },
+			{ name: "project opt-in", global: trustedRole, project: optIn },
+			{ name: "project model", global: optIn, project: trustedRole },
+			{ name: "overlay opt-in", global: trustedRole, overlay: optIn },
+			{ name: "overlay model", global: optIn, overlay: trustedRole },
+			{
+				name: "fallback model",
+				global: { ...optIn, retry: { fallbackChains: { speech: ["speechgw/speak"] } } },
+			},
+			{ name: "offline", global: { ...optIn, ...trustedRole, models: { offline: true } } },
+			{ name: "trusted", global: { ...optIn, ...trustedRole } },
+		];
+		for (const scenario of scenarios) {
+			await Promise.all([
+				Bun.write(configPath, JSON.stringify(scenario.global)),
+				Bun.write(projectPath, JSON.stringify(scenario.project ?? {})),
+				Bun.write(overlayPath, JSON.stringify(scenario.overlay ?? {})),
+			]);
+			const child = Bun.spawn([process.execPath, CLI, "--mode", "rpc", "--no-session"], {
+				cwd: temp.path(),
+				env: { ...childEnv(temp), WISA_STUDIO_HOST_SPEECH: "1", PI_CONFIG_FILES: overlayPath },
+				stdin: "pipe",
+				stdout: "pipe",
+				stderr: "pipe",
+				timeout: 12_000,
+			});
+			const client = rpcClient(child, () => undefined);
+			try {
+				if (scenario.project || scenario.overlay) {
+					// The repository/overlay values must be effective; only their permission to send text is denied.
+					expect(
+						await client.request({ type: "get_settings", id: "scope", paths: ["speech.cloud", "modelRoles"] }),
+					).toMatchObject({ data: { values: { "speech.cloud": true, ...trustedRole } } });
+				}
+				const response = await client.request({ ...command, id: "speak" });
+				if (scenario.name !== "trusted") {
+					expect(response, scenario.name).toMatchObject({ success: false, code: "tts_unsupported_language" });
+					expect(requests, scenario.name).toEqual([]);
+					continue;
+				}
+				expect(response).toMatchObject({
+					success: true,
+					data: { audioBase64: wav.toString("base64"), mimeType: "audio/wav" },
+				});
+				expect(requests).toEqual([
+					{
+						path: "/v1/tts",
+						auth: "Bearer fixture-speech-key",
+						body: {
+							text: "Chào bạn",
+							voice_id: "eve",
+							language: "vi",
+							output_format: { codec: "wav", sample_rate: 24_000 },
+						},
+					},
+				]);
+				expect(await client.request({ ...command, id: "fail", language: "en" })).toMatchObject({
+					success: false,
+					error: expect.stringContaining("speech blocked by provider"),
+				});
+			} finally {
+				await client.close();
+			}
+		}
+	}, 25_000);
 
 	it("submits the ask tool's whole form without opt-in, independently of extension ask dialogs", async () => {
 		await using temp = await TempDir.create("@rpc-ask-dialog-");

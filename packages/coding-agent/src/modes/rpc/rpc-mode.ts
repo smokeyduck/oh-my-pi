@@ -17,6 +17,7 @@ import { type AgentTool, agentPauseGate, ThinkingLevel } from "@oh-my-pi/pi-agen
 import { type Api, type ImageContent, type Model, PASTE_CODE_LOGIN_PROVIDERS } from "@oh-my-pi/pi-ai";
 import { LoginCancelledError } from "@oh-my-pi/pi-ai/error";
 import { getOAuthProviders, isLoginListed } from "@oh-my-pi/pi-ai/oauth";
+import { isSpeechApi, speechModelSupportsFormat, synthesizeSpeech } from "@oh-my-pi/pi-ai/speech";
 import { toolWireSchema } from "@oh-my-pi/pi-ai/utils/schema";
 import { routedModelsAreEqual } from "@oh-my-pi/pi-catalog/models";
 import type { Theme } from "@oh-my-pi/pi-tui/theme/contract";
@@ -64,6 +65,7 @@ import {
 	wordCompletionQuery,
 } from "../view-model/prompt/word-completion";
 import { orderedSettings } from "../../config/all-settings";
+import { cfgOffline } from "../../config/auxiliary-model-policy";
 import { reportedModelLimits } from "../../config/model-discovery";
 import { cfgModelRoleStorage } from "../../config/model-settings";
 import { lookup as lookupSetting } from "../../config/registry";
@@ -71,7 +73,7 @@ import { resolveConfigHeaders } from "../../config/resolve-config-value";
 import { cfgPlanDefaultOnStartup, cfgPlanEnabled } from "../../plan-mode/settings";
 import { chatConfig, isChatSession } from "../../session/chat-session";
 import { cfgChatSettings } from "../../session/chat-settings";
-import { cfgSpeechVoice } from "../../tts/settings";
+import { cfgSpeechCloud, cfgSpeechVoice } from "../../tts/settings";
 import { memoryBeforeCwdMove, rebindMemoryBackendForCwd } from "../../hindsight/backend";
 import { requestTextPrediction, textPredictionBackend } from "../../predict/client";
 import { AgentLifecycleManager } from "../../registry/agent-lifecycle";
@@ -110,7 +112,7 @@ import { cfgSttEnabled } from "../../stt/settings";
 import { defaultLoadModeForToolName } from "../../tools/essential-tools";
 import { DEFAULT_TTS_VOICE } from "../../tts/models";
 import { ttsClient } from "../../tts/tts-client";
-import { resolveLocalSpeechModelId } from "../../tts/vocalizer";
+import { resolveLocalSpeechModelId, vocalizer } from "../../tts/vocalizer";
 import { decodeVoiceWav, encodeWav } from "../../tts/wav";
 import type { EventBus } from "../../utils/event-bus";
 import { calculateTokensPerSecond } from "../../utils/token-rate";
@@ -2070,6 +2072,34 @@ export interface RpcModeOptions {
 	mcpManager?: MCPManager;
 }
 
+/** Only a trusted opt-in and an exact primary model may send host speech off-device. */
+function resolveRpcCloudSpeechModel({ settings, modelRegistry }: AgentSession): Model<Api> | undefined {
+	const selected = settings.getModelRole("speech")?.trim();
+	if (!selected || !cfgSpeechCloud.get(settings) || cfgOffline.get(settings)) return undefined;
+	const cloudSource = settings.getProvenance(cfgSpeechCloud);
+	const roleSource = settings.getModelRoleProvenance("speech");
+	if (
+		(cloudSource !== "global" && cloudSource !== "runtime") ||
+		(roleSource !== "global" && roleSource !== "runtime") ||
+		settings.isProjectModelRoleRuntimeOverrideActive("speech")
+	) {
+		return undefined;
+	}
+	// Reject project presets and derived runtime overlays even when their provenance says "runtime".
+	const authority = settings.grantAuthority();
+	if (
+		!cfgSpeechCloud.get(authority) ||
+		cfgOffline.get(authority) ||
+		authority.getModelRole("speech")?.trim() !== selected
+	) {
+		return undefined;
+	}
+	const separator = selected.indexOf("/");
+	if (separator <= 0) return undefined;
+	const model = modelRegistry.find(selected.slice(0, separator), selected.slice(separator + 1));
+	return model && isSpeechApi(model.api) && selected === `${model.provider}/${model.id}` ? model : undefined;
+}
+
 /**
  * Run in RPC mode.
  * Listens for JSON commands on stdin, outputs events and responses on stdout.
@@ -2090,6 +2120,10 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 	// breaks JSON.parse. In RPC mode stdout is the JSON protocol channel — nothing else
 	// may write there.
 	process.env.PI_NOTIFICATIONS = "off";
+
+	// Some tools (including ask) bypass the host and speak through this singleton.
+	// Keep it silent through shutdown without changing the user's speech settings.
+	using hostSpeech = process.env.WISA_STUDIO_HOST_SPEECH === "1" ? { [Symbol.dispose]: vocalizer.suspend() } : undefined;
 
 	const frameEncoder = new RpcFrameEncoder();
 	// Bun on Windows writes a piped process.stdout with a blocking WriteFile on the
@@ -4634,9 +4668,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			}
 
 			case "synthesize_speech": {
-				// GUI speech output: synthesize to an in-memory WAV buffer instead
-				// of device playback. Model/voice resolution mirrors the TUI
-				// vocalizer (local model + `speech.voice` override).
+				// The host plays the WAV; this command never sends it to a device.
 				try {
 					const text = command.text.trim();
 					if (!text)
@@ -4644,6 +4676,25 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 							audioBase64: "",
 							mimeType: "audio/wav",
 						});
+					const language = command.language ?? "en";
+					const cloudModel = resolveRpcCloudSpeechModel(session);
+					if (cloudModel) {
+						if (!speechModelSupportsFormat(cloudModel, "wav")) {
+							return error(id, command.type, "The configured cloud speech model does not support WAV output");
+						}
+						const { audio } = await synthesizeSpeech(
+							cloudModel,
+							{ text, language, format: "wav" },
+							{ apiKey: session.modelRegistry.resolver(cloudModel, session.sessionManager.getSessionId()) },
+						);
+						return success(id, command.type, {
+							audioBase64: Buffer.from(audio.buffer, audio.byteOffset, audio.byteLength).toString("base64"),
+							mimeType: "audio/wav",
+						});
+					}
+					if (language !== "en") {
+						return error(id, command.type, "Local Phonon speech supports only English", "tts_unsupported_language");
+					}
 					const voice = cfgSpeechVoice.get(session.settings) || DEFAULT_TTS_VOICE;
 					const modelKey = resolveLocalSpeechModelId({
 						settings: session.settings,
@@ -4660,7 +4711,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 					}
 					const wav = encodeWav(audio.pcm, audio.sampleRate);
 					return success(id, "synthesize_speech", {
-						audioBase64: Buffer.from(wav).toString("base64"),
+						audioBase64: Buffer.from(wav.buffer, wav.byteOffset, wav.byteLength).toString("base64"),
 						mimeType: "audio/wav",
 					});
 				} catch (err: unknown) {
@@ -5957,8 +6008,6 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 	// Dispose the main session before exiting so the browser reaper and other
 	// bounded teardown run on the stdin-EOF path too (#5643). Idempotent: a
 	// prior pi.shutdown() through the coordinator makes this await settle
-	// immediately. Returned rather than awaited: `runRpcMode` is typed
-	// `Promise<never>`, and only returning the `Promise<never>` keeps this end
-	// point unreachable for the compiler.
-	return disposeAndExit(startupFailure || inputFailure ? 1 : 0);
+	// immediately. Await disposal to keep host speech suspended through teardown.
+	return await disposeAndExit(startupFailure || inputFailure ? 1 : 0);
 }

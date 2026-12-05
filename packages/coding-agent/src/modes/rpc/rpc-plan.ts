@@ -308,6 +308,7 @@ export class RpcPlanApprovalController {
 			planFilePath,
 			planContent,
 			contextPreserved: option !== "execute",
+			tools: session.getEnabledToolNames(),
 		});
 		session.markPlanReferenceSent();
 		this.#dispatchTurn(planModePrompt, { synthetic: true });

@@ -219,7 +219,7 @@ describe("RpcPlanApprovalController", () => {
 		expect(session.getPlanModeState()).toBeUndefined();
 	});
 
-	it("keeps the review on a cancelled execution session, then dispatches the full approved plan on retry", async () => {
+	it.each([false, true])("retries plan execution after cancellation (todo: %s)", async todoEnabled => {
 		const planPath = path.join(tempDir.path(), "retry-plan.md");
 		const markdown = "# Reviewed plan\n\n- Check the result.\n";
 		await Bun.write(planPath, markdown);
@@ -232,6 +232,7 @@ describe("RpcPlanApprovalController", () => {
 		const previousSessionId = session.sessionId;
 		vi.spyOn(session, "newSession").mockResolvedValueOnce(false);
 		const prompt = vi.spyOn(session, "prompt").mockResolvedValue(true);
+		vi.spyOn(session, "getEnabledToolNames").mockReturnValue(todoEnabled ? ["bash", "todo"] : ["bash"]);
 
 		await expect(controller.resolve({ approved: true, option: "execute" })).rejects.toThrow("was not started");
 		expect(session.sessionId).toBe(previousSessionId);
@@ -245,6 +246,9 @@ describe("RpcPlanApprovalController", () => {
 		expect(session.sessionId).not.toBe(previousSessionId);
 		expect(session.getApprovedPlanReferencePath()).toBe(planPath);
 		expect(prompt).toHaveBeenCalledWith(expect.stringContaining(markdown.trim()), { synthetic: true });
+		const execution = prompt.mock.calls[0]?.[0] ?? "";
+		if (todoEnabled) expect(execution).toContain("Before execution: initialize todo tracking with `todo`.");
+		else expect(execution).not.toContain("initialize todo tracking");
 	});
 });
 

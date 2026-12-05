@@ -478,6 +478,7 @@ it("keeps recall working when a damaged store cannot be moved aside, and repairs
 	expect(failures).toHaveLength(1);
 	expect(backups()).toEqual([]);
 	expect(storage.getRecent(100)).toHaveLength(30);
+	expect(storage.search("alpha", 100)).toHaveLength(30);
 
 	await storage.add("gamma prompt after release", "/project", "session-c");
 	expect(storage.search("gamma", 10)).toMatchObject([

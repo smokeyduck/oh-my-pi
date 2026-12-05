@@ -163,12 +163,14 @@ function corruptStoreError(detail: string): Error {
 	return Object.assign(new Error(`database disk image is malformed (${detail})`), { code: "SQLITE_CORRUPT" });
 }
 
-/** Statements prepared on one connection; replaced together when the store is repaired. */
+/** Recall can remain attached to a store whose FTS statements cannot be prepared. */
 interface HistoryStatements {
-	upsertRow: Statement;
 	recent: Statement;
-	search: Statement;
-	sessionMatches: Statement<{ id: number; session_id: string; created_at: number }, [string]>;
+	fts?: {
+		upsertRow: Statement;
+		search: Statement;
+		sessionMatches: Statement<{ id: number; session_id: string; created_at: number }, [string]>;
+	};
 }
 
 /** Stores searchable prompts with only their latest project and session metadata. */
@@ -204,9 +206,10 @@ export class HistoryStorage {
 		this.#connected = true;
 	}
 
-	/** Initializes the schema on the current connection and prepares this store's statements on it. */
-	#attach(): HistoryStatements {
+	/** Prepares recall alone after failed repair, or initializes the schema and all statements. */
+	#attach(recallOnly = false): HistoryStatements {
 		this.#identity = sqliteFileIdentity(this.#dbPath);
+		if (recallOnly) return { recent: this.#prepareRecent() };
 		// One-shot statements go through the query cache, which close() finalizes; a
 		// stray prepare() would turn close() into a zombie that keeps the files open.
 		const hadFts = this.#db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='history_fts'").get();
@@ -239,10 +242,7 @@ END;
 				logger.warn("HistoryStorage FTS rebuild failed", { error: String(error) });
 			}
 		}
-		this.#assertRecentWindowReadable();
-		const recent = this.#db.prepare(
-			`SELECT id, prompt, created_at, cwd, session_id, use_count FROM history WHERE ${readableRowClause("")} AND ${historyFilterClause("", 1)} ORDER BY created_at DESC, id DESC LIMIT ?${HISTORY_FILTER_PARAMS + 1}`,
-		);
+		const recent = this.#prepareRecent();
 		const search = this.#db.prepare(
 			`SELECT h.id, h.prompt, h.created_at, h.cwd, h.session_id, h.use_count FROM history_fts f JOIN history h ON h.id = f.rowid WHERE history_fts MATCH ?1 AND ${readableRowClause("h.")} AND ${historyFilterClause("h.", 2)} ORDER BY h.created_at DESC, h.id DESC LIMIT ?${HISTORY_FILTER_PARAMS + 2}`,
 		);
@@ -262,7 +262,14 @@ ON CONFLICT(prompt) DO UPDATE SET
 	session_id = excluded.session_id,
 	use_count = history.use_count + 1
 		`);
-		return { upsertRow, recent, search, sessionMatches };
+		return { recent, fts: { upsertRow, search, sessionMatches } };
+	}
+
+	#prepareRecent(): Statement {
+		this.#assertRecentWindowReadable();
+		return this.#db.prepare(
+			`SELECT id, prompt, created_at, cwd, session_id, use_count FROM history WHERE ${readableRowClause("")} AND ${historyFilterClause("", 1)} ORDER BY created_at DESC, id DESC LIMIT ?${HISTORY_FILTER_PARAMS + 1}`,
+		);
 	}
 
 	/**
@@ -332,17 +339,21 @@ ON CONFLICT(prompt) DO UPDATE SET
 		this.#connected = false;
 		for (const stmt of this.#substringStmts.values()) stmt.finalize();
 		this.#substringStmts.clear();
-		this.#stmts.upsertRow.finalize();
 		this.#stmts.recent.finalize();
-		this.#stmts.search.finalize();
-		this.#stmts.sessionMatches.finalize();
+		const fts = this.#stmts.fts;
+		if (fts) {
+			fts.upsertRow.finalize();
+			fts.search.finalize();
+			fts.sessionMatches.finalize();
+		}
 		this.#db.close();
 	}
 
 	#insertBatch(rows: QueuedPrompt[]): void {
+		const { upsertRow } = this.#stmts.fts!;
 		this.#db.transaction((rows: QueuedPrompt[]) => {
 			for (const row of rows) {
-				this.#stmts.upsertRow.run(row.prompt, row.createdAt, row.cwd ?? null, row.sessionId ?? null);
+				upsertRow.run(row.prompt, row.createdAt, row.cwd ?? null, row.sessionId ?? null);
 			}
 		})(rows);
 	}
@@ -356,12 +367,13 @@ ON CONFLICT(prompt) DO UPDATE SET
 			const identity = sqliteFileIdentity(this.#dbPath);
 			if (identity !== undefined && this.#identity !== undefined && identity !== this.#identity) {
 				this.#closeConnection();
-				this.#reopenUnrepaired();
+				this.#reattach();
 			}
 		}
-		// A store left without a connection by a failed repair is repaired again, like a damaged one.
-		let error = this.#connected ? this.#tryInsertBatch(rows) : undefined;
-		if (!this.#connected || isSqliteCorruptionError(error))
+		// A failed repair may only have restored recall; retry repair before writing.
+		const writable = this.#connected && this.#stmts.fts !== undefined;
+		let error = writable ? this.#tryInsertBatch(rows) : undefined;
+		if (!writable || isSqliteCorruptionError(error))
 			error = this.#reopenRepaired() ?? this.#tryInsertBatch(rows);
 		if (error !== undefined) {
 			logger.error("HistoryStorage add failed", { error: String(error) });
@@ -412,19 +424,21 @@ ON CONFLICT(prompt) DO UPDATE SET
 			}));
 		} catch (error) {
 			logger.error("HistoryStorage could not reopen the damaged store", { error: String(error) });
-			this.#reopenUnrepaired();
+			// Some SQLite versions load the FTS index while preparing statements, not only
+			// when running them. Don't require a working index to read the base table.
+			this.#reattach(true);
 			return error;
 		}
 		if (backupPath) this.#salvage(backupPath);
 		return undefined;
 	}
 
-	/** Reattaches to the store left in place by a failed repair, as {@link open} would. */
-	#reopenUnrepaired(): void {
+	/** Adopts a replacement file or reconnects to the damaged store for recall only. */
+	#reattach(recallOnly = false): void {
 		try {
 			openSqliteDatabaseSync(this.#dbPath, db => {
 				this.#db = db;
-				this.#stmts = this.#attach();
+				this.#stmts = this.#attach(recallOnly);
 				this.#connected = true;
 			});
 		} catch (error) {
@@ -489,9 +503,9 @@ ON CONFLICT(prompt) DO UPDATE SET
 	 */
 	delete(id: number): void {
 		void this.#drain.flush();
-		// A failed repair leaves no store to delete from; the next write repairs it again.
-		if (!this.#connected) {
-			logger.warn("HistoryStorage delete skipped: the store is not open", { id });
+		// A failed repair can leave only recall available; the delete trigger needs FTS.
+		if (!this.#connected || !this.#stmts.fts) {
+			logger.warn("HistoryStorage delete skipped: the store is not writable", { id });
 			return;
 		}
 		if (id >= 0) {
@@ -581,8 +595,10 @@ ON CONFLICT(prompt) DO UPDATE SET
 
 	/** Stored rows matching `words` in the full-text index, newest first; a failed query yields none. */
 	#ftsRows(words: WordQuery, limit: number, filter: HistoryFilter): HistoryRow[] {
+		const search = this.#stmts.fts?.search;
+		if (!search) return [];
 		try {
-			return this.#stmts.search.all(words.match, ...historyFilterParams(filter), limit) as HistoryRow[];
+			return search.all(words.match, ...historyFilterParams(filter), limit) as HistoryRow[];
 		} catch (error) {
 			logger.debug("HistoryStorage FTS query failed", { error: String(error) });
 			return [];
@@ -702,18 +718,21 @@ ON CONFLICT(prompt) DO UPDATE SET
 			}
 		};
 		try {
-			for (const row of this.#stmts.sessionMatches.iterate(words.match)) {
-				takeQueuedSince(row.created_at);
-				if (
-					winners.size < safeLimit &&
-					(!sessionIds || sessionIds.has(row.session_id)) &&
-					!overridden?.has(row.id) &&
-					!winners.has(row.session_id)
-				) {
-					winners.set(row.session_id, row.id);
-					stored.push(row.id);
+			const rows = this.#stmts.fts?.sessionMatches.iterate(words.match);
+			if (rows) {
+				for (const row of rows) {
+					takeQueuedSince(row.created_at);
+					if (
+						winners.size < safeLimit &&
+						(!sessionIds || sessionIds.has(row.session_id)) &&
+						!overridden?.has(row.id) &&
+						!winners.has(row.session_id)
+					) {
+						winners.set(row.session_id, row.id);
+						stored.push(row.id);
+					}
+					if (winners.size === safeLimit) break;
 				}
-				if (winners.size === safeLimit) break;
 			}
 		} catch (error) {
 			logger.debug("HistoryStorage matching session lookup failed", { error: String(error) });

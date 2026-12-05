@@ -2993,11 +2993,11 @@ describe("AgentSession retry fallback", () => {
 		expect(events("auto_retry_end")).toEqual([
 			expect.objectContaining({
 				success: false,
-				finalError: expect.stringContaining(
-					`exceeds retry.maxDelayMs (100ms). Fallback skipped for context fit: ${MINI}.`,
-				),
+				finalError: expect.stringContaining("exceeds retry.maxDelayMs (100ms)."),
 			}),
 		]);
+		expect(events("auto_retry_end")[0]?.finalError).toEndWith(`Fallback skipped for context fit: ${MINI}.`);
+		expect(lastAssistant(session).errorMessage).toEndWith(`Fallback skipped for context fit: ${MINI}.`);
 	});
 
 	it("names the fallback skipped for context fit when the retry budget ends the saga", async () => {
@@ -3019,6 +3019,26 @@ describe("AgentSession retry fallback", () => {
 				finalError: expect.stringContaining(`Fallback skipped for context fit: ${MINI}.`),
 			}),
 		]);
+		expect(lastAssistant(session).errorMessage).toEndWith(`Fallback skipped for context fit: ${MINI}.`);
+	});
+
+	it.each([
+		{ name: "non-retryable error", response: HARD_ERROR },
+		{ name: "provider refusal", response: cyberRefusal() },
+	])("keeps skipped fallback models on the terminal $name", async ({ response }) => {
+		const windowed = await useWindowedRegistry(h);
+		const { session, requested } = h.fallback({
+			model: windowed(SONNET),
+			chains: { "anthropic/*": [MINI] },
+			roles: {},
+			settings: COMPACTING,
+			respond: { [SONNET]: response },
+		});
+
+		await turn(session, BIG_TEXT);
+
+		expect(requested).toEqual([SONNET]);
+		expect(session.getLastAssistantMessage()?.errorMessage).toEndWith(`Fallback skipped for context fit: ${MINI}.`);
 	});
 
 	it.each<{

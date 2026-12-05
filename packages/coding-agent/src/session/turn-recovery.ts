@@ -3398,10 +3398,11 @@ export class TurnRecovery {
 			if (!switchedModel && !switchedCredential) {
 				const attempt = this.#retryAttempt - 1;
 				// A transport-exhausted failure was never retried here; its own message already says what happened.
-				message.errorMessage =
+				message.errorMessage = withFitSkipped(
 					transportRetriesExhausted && attempt === 0
 						? terminalError
-						: `Retry budget exhausted after ${attempt} ${attempt === 1 ? "retry" : "retries"}: ${terminalError}`;
+						: `Retry budget exhausted after ${attempt} ${attempt === 1 ? "retry" : "retries"}: ${terminalError}`,
+				);
 				await this.#closeRetrySaga(
 					{ success: false, attempt, finalError: withFitSkipped(terminalError) },
 					{ terminalTurn: message, retryErrors: { status: "superseded" } },
@@ -3423,7 +3424,7 @@ export class TurnRecovery {
 			!stripDemotedReasoning &&
 			!resampleMidStreamRefusal
 		) {
-			if (poolUnavailableReason) message.errorMessage = terminalError;
+			if (poolUnavailableReason || fitSkipped) message.errorMessage = withFitSkipped(terminalError);
 			// A prior attempt in this saga already announced `auto_retry_start`
 			// (retryAttempt was incremented for each call to this method, so > 1
 			// means at least one earlier attempt started the loop) but this
@@ -3451,6 +3452,7 @@ export class TurnRecovery {
 			!switchedModel &&
 			!this.isRetryableError(message)
 		) {
+			if (fitSkipped) message.errorMessage = withFitSkipped(errorMessage);
 			// Same auto_retry_end backstop as the classifier-refusal branch above.
 			if (this.#retryAttempt > 1) {
 				await this.#closeRetrySaga(
@@ -3466,6 +3468,7 @@ export class TurnRecovery {
 		// The fail-fast cap (`exceedsDelayCap`, defined above the chain consult).
 		if (!switchedCredential && !switchedModel && (billingCap || exceedsDelayCap(delayMs))) {
 			const attempt = this.#retryAttempt;
+			if (fitSkipped) message.errorMessage = withFitSkipped(terminalError);
 			this.#retryAttempt = 0;
 			await this.#closeRetrySaga(
 				{
@@ -3474,8 +3477,10 @@ export class TurnRecovery {
 					// A billing cap has no wait to report — the account is out of
 					// money — so the message the user acts on is the provider's own.
 					finalError: billingCap
-						? errorMessage
-						: `${delayMs === parsedRetryAfterMs ? "Provider requested" : "Retry requires"} ${Math.ceil(delayMs)}ms wait, exceeds retry.maxDelayMs (${maxDelayMs}ms).${fitSkipped ? ` ${fitSkipped}` : ""} Original error: ${errorMessage}`,
+						? withFitSkipped(errorMessage)
+						: withFitSkipped(
+								`${delayMs === parsedRetryAfterMs ? "Provider requested" : "Retry requires"} ${Math.ceil(delayMs)}ms wait, exceeds retry.maxDelayMs (${maxDelayMs}ms). Original error: ${errorMessage}`,
+							),
 				},
 				{ terminalTurn: message },
 			);

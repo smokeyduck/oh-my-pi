@@ -14,6 +14,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { type AgentTool, agentPauseGate, ThinkingLevel } from "@oh-my-pi/pi-agent-core";
+import { ManualCompactionNoOpError } from "@oh-my-pi/pi-agent-core/compaction";
 import { type Api, type ImageContent, type Model, PASTE_CODE_LOGIN_PROVIDERS } from "@oh-my-pi/pi-ai";
 import { LoginCancelledError, OAuthError } from "@oh-my-pi/pi-ai/error";
 import { getOAuthProviders, isLoginListed } from "@oh-my-pi/pi-ai/oauth";
@@ -4133,8 +4134,14 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			// =================================================================
 
 			case "compact": {
-				const result = await session.compact(command.customInstructions);
-				return success(id, "compact", result);
+				try {
+					return success(id, "compact", await session.compact(command.customInstructions));
+				} catch (cause) {
+					if (cause instanceof ManualCompactionNoOpError) {
+						return error(id, "compact", cause.message, "compaction_skipped");
+					}
+					throw cause;
+				}
 			}
 
 			case "set_auto_compaction": {

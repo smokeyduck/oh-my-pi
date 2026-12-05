@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as path from "node:path";
 import { type } from "@oh-my-pi/omptype";
 import { Agent, type AgentTool } from "@oh-my-pi/pi-agent-core";
+import { CompactionCancelledError, ManualCompactionNoOpError } from "@oh-my-pi/pi-agent-core/compaction";
 import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
@@ -217,6 +218,35 @@ describe("RpcPlanApprovalController", () => {
 		});
 		expect(await Bun.file(savePath).text()).toBe("# Saved plan\n");
 		expect(session.getPlanModeState()).toBeUndefined();
+	});
+
+	it.each([
+		{ cause: new ManualCompactionNoOpError("Nothing to compact (session too small)"), dispatched: true },
+		{ cause: new CompactionCancelledError(), dispatched: false },
+		{ cause: new Error("Summarizer unavailable"), dispatched: false },
+	])("dispatches an approved plan after a compaction no-op only ($cause.name)", async ({ cause, dispatched }) => {
+		const planPath = path.join(tempDir.path(), "compact-plan.md");
+		await Bun.write(planPath, "# Short plan\n\n- Verify the result.\n");
+		session.setPlanModeState({ enabled: true, planFilePath: planPath });
+		const controller = new RpcPlanApprovalController({ session, output: () => {}, onError: () => {} });
+		controller.syncArmed();
+		const propose = session.peekPlanProposalHandler();
+		if (!propose) throw new Error("expected plan proposal handler");
+		await propose("Short plan");
+		vi.spyOn(session, "compact").mockRejectedValue(cause);
+		const prompt = vi.spyOn(session, "prompt").mockResolvedValue(true);
+		const notice = vi.spyOn(session, "emitNotice");
+
+		const result = await controller.resolve({ approved: true, option: "compact" });
+		expect(result).toMatchObject({ approved: true, dispatched });
+		expect(session.getApprovedPlanReferencePath()).toBe(planPath);
+		if (dispatched) {
+			expect(prompt).toHaveBeenCalledWith(expect.stringContaining("Verify the result."), { synthetic: true });
+			expect(notice).toHaveBeenCalledWith("warning", cause.message, "compaction");
+		} else {
+			expect(result.reason).toContain(cause.message);
+			expect(prompt).not.toHaveBeenCalled();
+		}
 	});
 
 	it.each([false, true])("retries plan execution after cancellation (todo: %s)", async todoEnabled => {

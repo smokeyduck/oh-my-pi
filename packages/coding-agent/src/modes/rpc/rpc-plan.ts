@@ -21,6 +21,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { AgentBusyError } from "@oh-my-pi/pi-agent-core";
+import { ManualCompactionNoOpError } from "@oh-my-pi/pi-agent-core/compaction";
 import { isEnoent, prompt } from "@oh-my-pi/pi-utils";
 import { type LocalProtocolOptions, resolveLocalUrlToPath } from "../../internal-urls";
 import { humanizePlanTitle } from "../../plan-mode/approved-plan";
@@ -288,14 +289,16 @@ export class RpcPlanApprovalController {
 			try {
 				await session.compact(compactionPrompt);
 			} catch (error) {
-				// Cancelled/failed compaction: approval stands, execution is not
-				// dispatched, and the plan reference stays pinned for the host's
-				// next prompt (TUI cancelled branch).
-				return {
-					approved: true,
-					dispatched: false,
-					reason: `compaction failed: ${error instanceof Error ? error.message : String(error)}`,
-				};
+				if (error instanceof ManualCompactionNoOpError) {
+					session.emitNotice("warning", error.message, "compaction");
+				} else {
+					// Approval stands; leave the plan reference pinned for the next prompt.
+					return {
+						approved: true,
+						dispatched: false,
+						reason: `compaction failed: ${error instanceof Error ? error.message : String(error)}`,
+					};
+				}
 			}
 		}
 

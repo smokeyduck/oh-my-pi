@@ -11,6 +11,7 @@ use std::{
 use omp_ast::{
 	SupportLang,
 	block::{BlockRangeOptions, block_range_at},
+	language::grammar::{GrammarSource, LanguageGrammar},
 };
 use xxhash_rust::xxh64::xxh64;
 
@@ -315,6 +316,14 @@ fn block_coverage(path: &str) -> BlockCoverage {
 /// Resolve the enclosing syntax block at a 1-indexed line, memoized by content
 /// and path.
 pub fn native_block_resolver(path: &str, text: &str, line: u32) -> Option<BlockSpan> {
+	// A streamed preview can run before the on-demand grammar is installed.
+	// That is not a negative answer for this path and content once it loads.
+	if let Some(lang) = SupportLang::from_path(Path::new(path))
+		&& let GrammarSource::Wasm(grammar) = lang.grammar()
+		&& !grammar.is_installed()
+	{
+		return None;
+	}
 	let key = (xxh64(text.as_bytes(), 0), text.len(), line, path.to_owned());
 	if let Ok(guard) = RESOLUTION_CACHE.lock()
 		&& let Some(cached) = guard.0.get(&key)

@@ -24,6 +24,7 @@ import {
 	type EditUrlResolution,
 	type EditWriteRequest,
 	type EditWriteResponse,
+	wasmGrammarFor,
 } from "@oh-my-pi/pi-natives";
 import { isEnoent, isRecord, logger, prompt } from "@oh-my-pi/pi-utils";
 import { type FileSnapshot, readSnapshot } from "../commit/selective/journal";
@@ -63,6 +64,7 @@ import { ToolError } from "../tools/tool-errors";
 import { DEFAULT_MAX_COLUMN } from "../tools/streaming-output";
 import { type EditMode } from "../tools/details/edit";
 import { resolveEditMode, resolveEditToolMode } from "../utils/edit-mode";
+import { installGrammar } from "../utils/grammars";
 import { attemptEditAutoRepair, type EditAutoRepairOutcome } from "./auto-repair";
 import { type AppliedEditSnapshot, createEditBlackboxRecorder } from "./blackbox";
 import { createCheckoutNotice } from "./checkout-notice";
@@ -405,6 +407,8 @@ interface OpenEditSession {
 	argsJson: () => string;
 	/** The authoritative arguments the native session finished with, used to detect pre-execution rewrites. */
 	finalArgsJson?: string;
+	/** Only set when the final streamed preview needs a WASM grammar download first. */
+	finishing?: Promise<void>;
 	/** Bumped whenever {@link argsJson} would return something new; keys {@link argsView}. */
 	argsVersion: number;
 	/** {@link argsJson} inspected and parsed once per {@link argsVersion} (`#callArgs`). */
@@ -716,7 +720,15 @@ export class EditTool implements AgentTool<TInput>, FileTouchingTool {
 				open.finalArgsJson = json;
 				open.argsJson = () => json;
 				open.argsVersion++;
-				open.native.finish();
+				const preparation = this.#prepareBlockGrammars(args);
+				if (!preparation) {
+					open.native.finish();
+					return;
+				}
+				const final = open;
+				final.finishing = preparation.then(() => {
+					if (this.#sessions.get(init.toolCallId) === final) final.native.finish();
+				});
 			},
 			cancel: () => {
 				open.native.close();
@@ -763,6 +775,7 @@ export class EditTool implements AgentTool<TInput>, FileTouchingTool {
 			this.#sessions.delete(toolCallId);
 			open = undefined;
 		}
+		const streamed = open !== undefined;
 		if (open) {
 			// The streamed session was opened before any signal existed; URL targets
 			// resolved during apply honor this call's abort.
@@ -773,7 +786,6 @@ export class EditTool implements AgentTool<TInput>, FileTouchingTool {
 			// the parsed args are the whole effective payload.
 			open = this.#openSession(false, signal);
 			open.native.setArgsJson(argsJson);
-			open.native.finish();
 		}
 		open.argsJson = () => argsJson;
 		open.argsVersion++;
@@ -785,6 +797,14 @@ export class EditTool implements AgentTool<TInput>, FileTouchingTool {
 		const checkoutNotices = new Map<string, string>();
 		let outcome;
 		try {
+			if (streamed) {
+				if (current.finishing) await current.finishing;
+			} else {
+				const preparation = this.#prepareBlockGrammars(params);
+				if (preparation) await preparation;
+				editSession.finish();
+			}
+			signal?.throwIfAborted();
 			outcome = await editSession.apply(
 				{ lspBatchId: batch?.id, lspFlush: batch?.flush ?? false },
 				async (_error, request) => {
@@ -876,6 +896,24 @@ export class EditTool implements AgentTool<TInput>, FileTouchingTool {
 		}
 		if (notes.length > 0) result.content.push({ type: "text", text: notes.join("\n\n") });
 		return result;
+	}
+
+	/** A cheap gate for block ops; native inspection still owns path parsing. */
+	#prepareBlockGrammars(args: unknown): Promise<boolean[]> | undefined {
+		if (
+			this.mode !== "hashline" ||
+			!isRecord(args) ||
+			typeof args.input !== "string" ||
+			!/^[^\S\r\n]*(?:PUT|CUT)[^\S\r\n]+(?:>[^\S\r\n]*)?[1-9]\d*[^\S\r\n]*\*/m.test(args.input)
+		) {
+			return undefined;
+		}
+		let downloads: Set<Promise<boolean>> | undefined;
+		for (const target of this.#inspect(args).paths) {
+			const grammar = wasmGrammarFor({ path: target });
+			if (grammar && !grammar.installed) (downloads ??= new Set()).add(installGrammar(grammar));
+		}
+		return downloads && Promise.all(downloads);
 	}
 
 	/**

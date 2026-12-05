@@ -23,6 +23,7 @@
 - Pause automatic prompt-cache warming while the `ask` tool waits for user input. A subsequent model request can restart warming normally.
 - Stop inferring image input for custom OpenAI-compatible routes from fuzzy model ID matches on other providers. Explicit input settings and provider-reported modalities still take precedence.
 - Providers shut down by policy stay visible to desktop hosts while a stored credential can be removed. Their sign-in actions report the shutdown reason instead of treating them as unknown.
+- Hashline block edits in C# and other on-demand languages work on the first edit, including streamed previews.
 
 ### Breaking Changes
 

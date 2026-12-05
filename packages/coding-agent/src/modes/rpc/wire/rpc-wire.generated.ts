@@ -439,6 +439,15 @@ export interface QueuedMessagesState {
 	liveSteered?: number;
 }
 
+/** User-authored queued input and its stable id; entries the agent already took are read-only. */
+export interface QueuedMessage {
+	id: string;
+	text: string;
+	editable: boolean;
+	timestamp: number;
+	images?: ImageContent[];
+}
+
 export interface ToolDescriptor {
 	name: string;
 	description: string;
@@ -553,6 +562,8 @@ export interface BashResult {
 	outputBytes: number;
 	exitCode?: number;
 	timedOut?: boolean;
+	/** The shell stopped delivering output before the command's output ended, so `output` lacks its tail; `exitCode` is still the command's own. */
+	outputIncomplete?: boolean;
 	artifactId?: string;
 	artifactElidedBytes?: number;
 	/** Bytes dropped from the middle of `output`, which keeps the head and tail. */
@@ -698,6 +709,7 @@ export interface PromoteQueuedMessageResult {
 /** Queued user content withdrawn from the queue, as the editor would restore it. */
 export interface RestoredQueuedMessage {
 	text: string;
+	richText?: unknown;
 	images?: ImageContent[];
 }
 
@@ -1222,10 +1234,8 @@ export interface GoalUpdatedEvent {
 /** Coalesced snapshot of the displayable steering/follow-up queue, sent whenever it changes. */
 export interface QueueUpdateEvent {
 	type: "queue_update";
-	steering: string[];
-	followUp: string[];
-	/** Leading `steering` entries the agent already took (live steering inside the streaming response, or steering on its way into the next request); `remove_queued_message` cannot reach them. */
-	liveSteered?: number;
+	steering: QueuedMessage[];
+	followUp: QueuedMessage[];
 }
 
 /** A session event, discriminated by `type`; `set_event_filter` selects which are sent. */
@@ -1396,10 +1406,12 @@ export interface BtwDeltaEvent {
 	delta: string;
 }
 
-/** Full side-question record when the latest turn or its tool activity changes. */
+/** Full side-question record when the latest turn, its tool activity, or its steering send state changes. */
 export interface BtwRecordEvent {
 	type: "btw_record";
 	record: BtwHistoryRecord;
+	/** Steering prompt parsed from the completed turn's `<inject>` block; not the record's send state. */
+	inject?: string;
 }
 
 /** Output of a builtin slash command. */
@@ -2273,6 +2285,8 @@ export interface PredictWordFeedbackParams {
 export interface BtwParams {
 	question: string;
 	recordId?: string;
+	/** Override `btw.inject` for this turn; when enabled, ask for a steering prompt for the main session in an `<inject>` block. */
+	inject?: boolean;
 }
 
 export interface BtwResult {

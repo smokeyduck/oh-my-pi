@@ -86,6 +86,7 @@ import {
 	joinAdditionalContext,
 	TOOL_RESULT_ADDITIONAL_CONTEXT,
 	type ToolResultWithAdditionalContext,
+	transformToolResultMessage,
 } from "./tool-context";
 import dsmlToolCallLeakPrompt from "./prompts/dsml-tool-call-leak.md" with { type: "text" };
 import type {
@@ -1719,7 +1720,13 @@ async function runLoopBody(
 					const toolResults: ToolResultMessage[] = [];
 					for (const toolCall of toolCalls) {
 						const errorMessage = toolCallAbortMessages?.[toolCall.id] ?? message.errorMessage;
-						const result = createAbortedToolResult(toolCall, stream, message.stopReason, errorMessage);
+						const result = createAbortedToolResult(
+							toolCall,
+							stream,
+							message.stopReason,
+							errorMessage,
+							config.transformToolResult,
+						);
 						currentContext.messages.push(result);
 						newMessages.push(result);
 						toolResults.push(result);
@@ -1809,6 +1816,7 @@ async function runLoopBody(
 							"skipped",
 							wrongInvocationNotice ??
 								`Not executed: call the \`${softRequiredTool}\` tool to resolve the pending action before using other tools.`,
+							config.transformToolResult,
 						);
 						currentContext.messages.push(result);
 						newMessages.push(result);
@@ -1865,7 +1873,13 @@ async function runLoopBody(
 					const skipReason = deadlinePassed ? "aborted" : message.stopReason === "length" ? "length" : "skipped";
 					const skipErrMsg = deadlinePassed ? "Deadline exceeded" : undefined;
 					for (const toolCall of toolCalls) {
-						const result = createAbortedToolResult(toolCall, stream, skipReason, skipErrMsg);
+						const result = createAbortedToolResult(
+							toolCall,
+							stream,
+							skipReason,
+							skipErrMsg,
+							config.transformToolResult,
+						);
 						currentContext.messages.push(result);
 						newMessages.push(result);
 						toolResults.push(result);
@@ -2123,6 +2137,8 @@ async function prepareProviderCall(
 	signal: AbortSignal | undefined,
 ): Promise<PreparedProviderCall> {
 	const model = config.getModel?.() ?? config.model;
+	// Read with the model: a host prompt rebuild can flip pruning during the awaits below.
+	const pruneToolDescriptions = config.getPruneToolDescriptions?.() ?? !!config.pruneToolDescriptions;
 	let messages = context.messages;
 	if (config.transformContext) {
 		messages = await config.transformContext(messages, signal);
@@ -2135,7 +2151,7 @@ async function prepareProviderCall(
 	const toolOptions: NormalizeToolsOptions = {
 		injectIntent: !!config.intentTracing,
 		intentDescription: config.intentDescription,
-		pruneDescriptions: !!config.pruneToolDescriptions && !ownedDialect,
+		pruneDescriptions: pruneToolDescriptions && !ownedDialect,
 		inheritedDescriptions: config.inheritedToolDescriptions,
 	};
 	let llmContext: Context;
@@ -2313,7 +2329,8 @@ async function streamAssistantResponse(
 	}[] = [];
 	const userCursorOnToolResult = config.cursorOnToolResult;
 	const collectCursorToolResult: AgentLoopConfig["cursorOnToolResult"] = userCursorOnToolResult
-		? async result => {
+		? async rawResult => {
+				const result = transformToolResultMessage(rawResult, config.transformToolResult, config.sanitizeToolText);
 				const superseded = cursorToolResults.findIndex(entry => entry.result.toolCallId === result.toolCallId);
 				if (superseded >= 0) cursorToolResults.splice(superseded, 1);
 				// Read before the transform, which may return a message without it.
@@ -2323,8 +2340,12 @@ async function streamAssistantResponse(
 				cursorToolResults.push(entry);
 				try {
 					const settled = await userCursorOnToolResult(result);
-					if (settled) entry.result = settled;
-					return settled;
+					entry.result = transformToolResultMessage(
+						settled ?? result,
+						config.transformToolResult,
+						config.sanitizeToolText,
+					);
+					return settled ? entry.result : settled;
 				} finally {
 					settle();
 				}
@@ -3010,9 +3031,9 @@ interface PreparedToolCall {
 	 */
 	additionalContext?: string;
 	/** Transformed args shared by final reconciliation and eventual dispatch. */
-	executionArgs?: Record<string, unknown>;
+	rewrittenArgs?: Record<string, unknown>;
 	/** Transform failure retained for execution's scheduled error result. */
-	transformError?: unknown;
+	transformError?: { error: unknown };
 	validationErrorMessage?: string;
 	blocked?: boolean;
 	blockReason?: string;
@@ -3301,14 +3322,14 @@ async function prepareToolCallDispatch(
 				return undefined;
 			}
 		};
-		const effectiveArgs = validate(argsForExecution);
-		if (effectiveArgs === undefined) continue;
-		entry.args = effectiveArgs;
+		const observableArgs = validate(argsForExecution);
+		if (observableArgs === undefined) continue;
+		entry.args = observableArgs;
 		if (!beforeToolCall || !tool) continue;
 		let beforeResult: BeforeToolCallResult | undefined;
 		try {
 			beforeResult = await beforeToolCall(
-				{ assistantMessage, toolCall, tool, args: effectiveArgs, context },
+				{ assistantMessage, toolCall, tool, args: observableArgs, context },
 				signal,
 			);
 		} catch (e) {
@@ -3344,21 +3365,21 @@ async function prepareToolCallDispatch(
  * Omitting a call is deliberate: reconciliation discards its direct candidate
  * and streamed children before final admission can release deferred work.
  */
-function transformedExecutionArgs(
+function rewrittenArgumentsForDispatch(
 	prepared: PreparedToolCall,
 	toolCall: AgentToolCall,
 	transformToolCallArguments: AgentLoopConfig["transformToolCallArguments"],
 ): Record<string, unknown> | undefined {
 	if (prepared.transformError !== undefined) return undefined;
-	if (prepared.executionArgs !== undefined) return prepared.executionArgs;
+	if (prepared.rewrittenArgs !== undefined) return prepared.rewrittenArgs;
 	try {
 		const args = transformToolCallArguments
 			? transformToolCallArguments(prepared.args, toolCall.name)
 			: prepared.args;
-		prepared.executionArgs = args;
+		prepared.rewrittenArgs = args;
 		return args;
 	} catch (error) {
-		prepared.transformError = error;
+		prepared.transformError = { error };
 		return undefined;
 	}
 }
@@ -3387,9 +3408,9 @@ function speculativeFinalCalls(
 		) {
 			continue;
 		}
-		const executionArgs = transformedExecutionArgs(prepared, content, transformToolCallArguments);
-		if (executionArgs === undefined) continue;
-		calls.set(content.id, { ...content, arguments: executionArgs });
+		const rewrittenArgs = rewrittenArgumentsForDispatch(prepared, content, transformToolCallArguments);
+		if (rewrittenArgs === undefined) continue;
+		calls.set(content.id, { ...content, arguments: rewrittenArgs });
 	}
 	return calls;
 }
@@ -3425,6 +3446,9 @@ async function executeToolCalls(
 		getToolContext,
 
 		transformToolCallArguments,
+		prepareToolExecutionArguments,
+		transformToolResult,
+		sanitizeToolText,
 		resolveFallbackTool,
 		suggestFallbackToolNames,
 		afterToolCall,
@@ -3440,9 +3464,10 @@ async function executeToolCalls(
 	const emittedToolResults: ToolResultMessage[] = [];
 	const toolCallInfos = toolCalls.map(call => ({ id: call.id, name: call.name }));
 	const batchId = `${assistantMessage.timestamp ?? Date.now()}_${toolCalls[0]?.id ?? "batch"}`;
-	// `interruptMode: "wait"` only spares side-effecting work: interruptible
-	// waits are always cut short, since a pure wait has nothing to finish and
-	// would otherwise sit out its full window with a message already queued.
+	// `interruptMode: "wait"` only spares side-effecting work from steering:
+	// interruptible waits are always cut short, since a pure wait has nothing
+	// to finish and would otherwise sit out its full window with a message
+	// already queued. Peer IRC ignores it (see `checkAsideInterrupts`).
 	const softInterrupts = interruptMode !== "wait";
 	const steeringAbortController = new AbortController();
 	const ircAbortController = new AbortController();
@@ -3510,7 +3535,7 @@ async function executeToolCalls(
 			prepareError: prepared.prepareError,
 			preparedContext: prepared.additionalContext,
 			reportedContext: [] as string[],
-			executionArgs: prepared.executionArgs,
+			rewrittenArgs: prepared.rewrittenArgs,
 			transformError: prepared.transformError,
 		};
 	});
@@ -3552,11 +3577,11 @@ async function executeToolCalls(
 	const checkAsideInterrupts = async (): Promise<void> => {
 		// Asides only fire once: an interrupt already recorded on interruptState
 		// must not re-abort, and (unlike steering) never re-consumes a queue.
-		// A completion-triggered record is the exception — it leaves the
-		// cooperative signal down, so keep polling until a peer IRC escalates
-		// (only when soft interrupts are enabled; otherwise nothing is left).
+		// A record that left the cooperative signal down (a completion, or a
+		// steer in "wait" mode) is the exception: keep polling until a peer IRC
+		// escalates.
 		if (signal?.aborted) return;
-		if (interruptState.triggered && (!softInterrupts || steeringSoftController.signal.aborted)) return;
+		if (interruptState.triggered && steeringSoftController.signal.aborted) return;
 		// Peer IRC, queued asides and background completions (finished jobs,
 		// exited supervised processes) hard-abort interruptible waits only;
 		// foreground tools keep running (no partial side effects).
@@ -3578,8 +3603,9 @@ async function executeToolCalls(
 		// batch boundary either way. Detaching ordinary foreground work for it
 		// also cascades: the freshly detached job's own completion re-triggers
 		// this check for the next command, so millisecond-long commands chain
-		// into separate background deliveries (#12869).
-		if (source === "irc" && softInterrupts) steeringSoftController.abort("irc");
+		// into separate background deliveries (#12869). `interruptMode` is the
+		// user's steering preference and does not hold the peer back.
+		if (source === "irc") steeringSoftController.abort("irc");
 	};
 
 	const checkSteering = async (): Promise<void> => {
@@ -3620,7 +3646,8 @@ async function executeToolCalls(
 				steeringAbortController.abort(TOOL_INTERRUPT_ABORT_REASON);
 				if (softInterrupts) steeringSoftController.abort(interruptState.source);
 			}
-			return;
+			// A steer in "wait" mode leaves foreground tools running; a peer IRC still escalates.
+			if (softInterrupts) return;
 		}
 		await checkAsideInterrupts();
 	};
@@ -3707,21 +3734,24 @@ async function executeToolCalls(
 		config.onPauseChange?.(false);
 
 		const { toolCall, tool } = record;
+		const transformResult = (result: AgentToolResult<unknown>): AgentToolResult<unknown> =>
+			transformToolResult ? transformToolResult(result, toolCall.name) : result;
+		const abortedResult = (): AgentToolResult<unknown> =>
+			transformResult(createToolSignalAbortedResult(signal?.aborted ? signal : record.signal));
 		// Validation (and the beforeToolCall hook) ran in the prepare phase; a
 		// failure recorded there surfaces here at the record's scheduled slot so
 		// result emission keeps batch order.
 		if (record.validationErrorMessage !== undefined) {
 			emitToolResult(
 				record,
-				{
-					content: [{ type: "text" as const, text: record.validationErrorMessage }],
+				transformResult({
+					content: [{ type: "text", text: record.validationErrorMessage }],
 					details: { isError: true, error: record.validationErrorMessage },
-				},
+				}),
 				true,
 			);
 			return;
 		}
-		const effectiveArgs = record.args;
 		if (isToolAborted(record)) {
 			record.skipped = true;
 			recordSkippedTool(telemetry, {
@@ -3729,15 +3759,26 @@ async function executeToolCalls(
 				toolName: toolCall.name,
 				status: "aborted",
 			});
-			emitToolResult(record, createToolSignalAbortedResult(signal?.aborted ? signal : record.signal), true);
+			emitToolResult(record, abortedResult(), true);
 			return;
 		}
+		let transformFailure = record.transformError;
+		if (transformFailure === undefined && !record.blocked && record.prepareError === undefined && tool) {
+			try {
+				record.args =
+					record.rewrittenArgs ??
+					(transformToolCallArguments ? transformToolCallArguments(record.args, toolCall.name) : record.args);
+			} catch (error) {
+				transformFailure = { error };
+			}
+		}
+		const observableArgs = record.args;
 		record.started = true;
 		stream.push({
 			type: "tool_execution_start",
 			toolCallId: toolCall.id,
 			toolName: toolCall.name,
-			args: effectiveArgs,
+			args: observableArgs,
 			intent: toolCall.intent,
 		});
 
@@ -3745,7 +3786,7 @@ async function executeToolCalls(
 			tool,
 			toolName: toolCall.name,
 			toolCallId: toolCall.id,
-			args: effectiveArgs,
+			args: observableArgs,
 			parent: invokeAgentSpan,
 		});
 		if (toolSpan && toolCall.intent) {
@@ -3759,7 +3800,7 @@ async function executeToolCalls(
 		let executionStarted = false;
 		const abortBeforeToolExecution = (): boolean => {
 			if (!isToolAborted(record)) return false;
-			result = createToolSignalAbortedResult(signal?.aborted ? signal : record.signal);
+			result = abortedResult();
 			isError = true;
 			return true;
 		};
@@ -3775,11 +3816,7 @@ async function executeToolCalls(
 				if (record.blocked) {
 					throw new ToolCallBlockedError(record.blockReason);
 				}
-				if (record.transformError !== undefined) throw record.transformError;
-				const executionArgs =
-					record.executionArgs ??
-					(transformToolCallArguments ? transformToolCallArguments(effectiveArgs, toolCall.name) : effectiveArgs);
-				record.args = executionArgs;
+				if (transformFailure !== undefined) throw transformFailure.error;
 				// A transform can cancel the external run after
 				// a queued wake already fixed the combined signal's reason.
 				if (abortBeforeToolExecution()) return;
@@ -3808,21 +3845,24 @@ async function executeToolCalls(
 				const streamSession = speculationCoordinator?.takeStreamSession(toolCall.id);
 				let rawResult: unknown;
 				try {
-					// Context construction can also cancel;
-					// nothing may await or call host code after this final check.
+					if (abortBeforeToolExecution()) return;
+					// Keep expanded secrets out of dispatch records and observer callbacks.
+					const privateArgs = prepareToolExecutionArguments
+						? prepareToolExecutionArguments(observableArgs, toolCall.name, tool)
+						: observableArgs;
 					if (abortBeforeToolExecution()) return;
 					executionStarted = true;
 					rawResult = await tool.execute(
 						toolCall.id,
-						executionArgs,
+						privateArgs,
 						record.signal,
 						partialResult => {
 							const event: Extract<AgentEvent, { type: "tool_execution_update" }> = {
 								type: "tool_execution_update",
 								toolCallId: toolCall.id,
 								toolName: toolCall.name,
-								args: executionArgs,
-								partialResult: coerceToolResult(partialResult).result,
+								args: observableArgs,
+								partialResult: transformResult(coerceToolResult(partialResult).result),
 							};
 							if (stream.done) config.onDetachedToolUpdate?.(event);
 							else stream.push(event);
@@ -3834,14 +3874,15 @@ async function executeToolCalls(
 				}
 				completedToolExecution = true;
 				const coerced = coerceToolResult(rawResult);
-				result = coerced.result;
+				result = transformResult(coerced.result);
 				if (coerced.malformed || result.isError) isError = true;
 			} catch (e) {
 				caughtError = e;
-				result = {
+				result = transformResult({
 					content: [{ type: "text", text: e instanceof Error ? e.message : String(e) }],
 					details: {},
-				};
+					isError: true,
+				});
 				isError = true;
 			}
 
@@ -3851,7 +3892,7 @@ async function executeToolCalls(
 						{
 							assistantMessage,
 							toolCall,
-							args: record.args,
+							args: observableArgs,
 							result,
 							isError,
 							context: currentContext,
@@ -3877,12 +3918,14 @@ async function executeToolCalls(
 							record.reportedContext.push(after.additionalContext);
 						}
 					}
+					result = transformResult(result);
 				} catch (e) {
 					caughtError = e;
-					result = {
+					result = transformResult({
 						content: [{ type: "text", text: e instanceof Error ? e.message : String(e) }],
 						details: {},
-					};
+						isError: true,
+					});
 					isError = true;
 				}
 			}
@@ -3896,7 +3939,11 @@ async function executeToolCalls(
 			// user abort takes priority even if a queued interrupt fixed the
 			// combined signal's reason first; keep the actual cancellation error.
 			record.skipped = true;
-			emitToolResult(record, createSkippedToolResult(interruptState.source, executionStarted), true);
+			emitToolResult(
+				record,
+				transformResult(createSkippedToolResult(interruptState.source, executionStarted)),
+				true,
+			);
 		} else {
 			// A tool that finished before the interrupt landed (`completedToolExecution`)
 			// keeps its real result even if its signal aborted around completion:
@@ -3921,6 +3968,7 @@ async function executeToolCalls(
 			status,
 			errorMessage: errorMessageForSpan,
 			errorObject: caughtError,
+			sanitizeText: sanitizeToolText,
 			toolCallId: toolCall.id,
 			toolName: toolCall.name,
 		});
@@ -3939,12 +3987,13 @@ async function executeToolCalls(
 	// detection hard-aborts interruptible waits (running or not yet started),
 	// and steering/IRC additionally soft-signal cooperative tools
 	// (auto-background bash), so the boundary dequeue below injects the message
-	// promptly. In "wait" mode only a batch holding an interruptible wait needs
-	// the watch; checkSteering is idempotent (no-op once triggered).
+	// promptly. In "wait" mode steering needs the watch only for a batch holding
+	// an interruptible wait, but peer IRC escalates in either mode;
+	// checkSteering is idempotent (no-op once triggered).
 	const hasAsidePeek =
 		hasIrcInterrupts !== undefined || hasBackgroundCompletions !== undefined || hasQueuedAsides !== undefined;
 	const watchSteeringWhileRunning =
-		(softInterrupts || records.some(record => record.interruptible)) &&
+		(softInterrupts || hasIrcInterrupts !== undefined || records.some(record => record.interruptible)) &&
 		(hasSteeringMessages !== undefined || hasAsidePeek);
 	// Live-taken steering is already pending: interrupt before any call starts
 	// so interruptible tools skip or drain the queued wake without blocking.
@@ -4039,7 +4088,8 @@ async function executeToolCalls(
 				toolName: record.toolCall.name,
 				status: "skipped",
 			});
-			emitToolResult(record, createSkippedToolResult(interruptState.source, false), true);
+			const result = createSkippedToolResult(interruptState.source, false);
+			emitToolResult(record, transformToolResult?.(result, record.toolCall.name) ?? result, true);
 		}
 	}
 	await speculationCoordinator?.close("outer tool call was not dispatched");
@@ -4049,14 +4099,16 @@ async function executeToolCalls(
 	// Within a call, tool-reported context (including nested tool command
 	// dispatch) precedes the hook's: wrappers release hook context only after
 	// the call succeeds, so this is the one order every dispatch path can produce.
-	const additionalContext = joinAdditionalContext(
-		records
-			.filter(record => !record.skipped)
-			.flatMap(record => [
-				...record.reportedContext,
-				record.toolResultMessage?.isError ? undefined : record.preparedContext,
-			]),
-	);
+	const contextPieces: string[] = [];
+	for (const record of records) {
+		if (record.skipped) continue;
+		for (const text of record.reportedContext) contextPieces.push(sanitizeToolText?.(text) ?? text);
+		if (!record.toolResultMessage?.isError && record.preparedContext !== undefined) {
+			const text = record.preparedContext;
+			contextPieces.push(sanitizeToolText?.(text) ?? text);
+		}
+	}
+	const additionalContext = joinAdditionalContext(contextPieces);
 	return {
 		toolResults: emittedToolResults,
 		...(additionalContext !== undefined ? { additionalContext } : {}),
@@ -4180,12 +4232,13 @@ function createAbortedToolResult(
 	stream: EventStream<AgentEvent, AgentMessage[]>,
 	reason: "aborted" | "error" | "skipped" | "length",
 	errorMessage?: string,
+	transformResult?: AgentLoopConfig["transformToolResult"],
 ): ToolResultMessage {
-	const toolResultMessage = createSyntheticToolResultMessage(toolCall, reason, errorMessage);
-	const result: AgentToolResult<SyntheticToolResultDetails> = {
-		content: toolResultMessage.content,
-		details: toolResultMessage.details,
-	};
+	const toolResultMessage = transformToolResultMessage(
+		createSyntheticToolResultMessage(toolCall, reason, errorMessage),
+		transformResult,
+	);
+	const result = { content: toolResultMessage.content, details: toolResultMessage.details };
 
 	stream.push({
 		type: "tool_execution_start",

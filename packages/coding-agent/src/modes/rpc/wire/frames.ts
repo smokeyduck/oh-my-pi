@@ -128,8 +128,15 @@ export const frameDefs = {
 		"Text appended to the running side question's latest answer.",
 	),
 	BtwRecordEvent: doc(
-		{ type: "'btw_record'", record: "BtwHistoryRecord" },
-		"Full side-question record when the latest turn or its tool activity changes.",
+		{
+			type: "'btw_record'",
+			record: "BtwHistoryRecord",
+			"inject?": doc(
+				"string",
+				"Steering prompt parsed from the completed turn's `<inject>` block; not the record's send state.",
+			),
+		},
+		"Full side-question record when the latest turn, its tool activity, or its steering send state changes.",
 	),
 	CommandOutputEvent: doc({ type: "'command_output'", text: "string" }, "Output of a builtin slash command."),
 	SessionInfoUpdateEvent: doc(

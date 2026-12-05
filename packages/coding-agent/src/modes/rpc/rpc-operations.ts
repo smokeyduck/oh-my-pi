@@ -49,6 +49,7 @@ function securityCoordinator(session: AgentSession) {
 		modelRegistry: session.modelRegistry,
 		activeModel: session.model,
 		sessionId: session.sessionId,
+		rootSessionId: session.getSpawnRootSessionId(),
 		agentId: session.getAgentId(),
 		asyncJobManager: session.asyncJobManager,
 	});

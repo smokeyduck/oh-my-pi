@@ -451,15 +451,6 @@ function shouldRefreshHostInfo(host: SSHConnectionTarget, info: SSHHostInfo): bo
 	return false;
 }
 
-/** Parse persisted host-info JSON, apply `host`'s compat override, and cache it; undefined when it is not host info. */
-function cachePersistedHostInfo(host: SSHConnectionTarget, raw: string): SSHHostInfo | undefined {
-	const parsed = parseHostInfo(JSON.parse(raw));
-	if (!parsed) return undefined;
-	const resolved = applyCompatOverride(host, parsed);
-	hostInfoCache.set(host.name, resolved);
-	return resolved;
-}
-
 /** Treat a failed host-info cache read as a miss: silent for a missing file, logged otherwise. */
 function hostInfoLoadFailed(hostName: string, err: unknown): undefined {
 	if (!isEnoent(err)) logger.warn("Failed to load SSH host info", { host: hostName, error: String(err) });
@@ -475,20 +466,20 @@ function cachedHostInfo(host: SSHConnectionTarget): SSHHostInfo | undefined {
 	return resolved;
 }
 
-async function loadHostInfoFromDisk(host: SSHConnectionTarget): Promise<SSHHostInfo | undefined> {
-	try {
-		return cachePersistedHostInfo(host, await fs.promises.readFile(getHostInfoPath(host.name), "utf-8"));
-	} catch (err) {
-		return hostInfoLoadFailed(host.name, err);
-	}
-}
-
 async function loadHostInfoFromDiskByName(hostName: string): Promise<SSHHostInfo | undefined> {
 	try {
 		return parseHostInfo(JSON.parse(await fs.promises.readFile(getHostInfoPath(hostName), "utf-8"))) ?? undefined;
 	} catch (err) {
 		return hostInfoLoadFailed(hostName, err);
 	}
+}
+
+async function loadHostInfoFromDisk(host: SSHConnectionTarget): Promise<SSHHostInfo | undefined> {
+	const parsed = await loadHostInfoFromDiskByName(host.name);
+	if (!parsed) return undefined;
+	const resolved = applyCompatOverride(host, parsed);
+	hostInfoCache.set(host.name, resolved);
+	return resolved;
 }
 
 async function persistHostInfo(host: SSHConnectionTarget, info: SSHHostInfo): Promise<void> {
@@ -697,9 +688,7 @@ async function probeHostInfo(host: SSHConnectionTarget, signal?: AbortSignal): P
 }
 
 export async function getHostInfo(hostName: string): Promise<SSHHostInfo | undefined> {
-	const cached = hostInfoCache.get(hostName);
-	if (cached) return cached;
-	return loadHostInfoFromDiskByName(hostName);
+	return hostInfoCache.get(hostName) ?? (await loadHostInfoFromDiskByName(hostName));
 }
 
 export async function getHostInfoForHost(host: SSHConnectionTarget): Promise<SSHHostInfo | undefined> {
@@ -712,7 +701,7 @@ export async function ensureHostInfo(host: SSHConnectionTarget, signal?: AbortSi
 	const fromDisk = await loadHostInfoFromDisk(host);
 	if (fromDisk && !shouldRefreshHostInfo(host, fromDisk)) return fromDisk;
 	await ensureConnection(host, signal);
-	const current = hostInfoCache.get(host.name);
+	const current = cachedHostInfo(host);
 	if (current && !shouldRefreshHostInfo(host, current)) return current;
 	return probeHostInfo(host, signal);
 }

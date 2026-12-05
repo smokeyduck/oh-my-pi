@@ -8,10 +8,10 @@ import {
 } from "@oh-my-pi/pi-catalog/identity";
 import { runnerApiKind } from "@oh-my-pi/pi-catalog/types";
 import { logger } from "@oh-my-pi/pi-utils";
-import { type ConfigHeaderResolver, type ConfigHeaderSource, createConfigHeaderResolver } from "./resolve-config-value";
 import { type ModelPatch, mergeCompat, mergeRemoteCompactionConfig } from "./model-patch";
 import { parseModelString } from "./model-selector";
 import type { ModelOverride, ProviderAuthMode } from "./models-config-schema";
+import { type ConfigHeaderResolver, type ConfigHeaderSource, createConfigHeaderResolver } from "./resolve-config-value";
 export interface CustomModelDefinitionLike extends ModelPatch {
 	id: string;
 	api?: Api;
@@ -30,6 +30,8 @@ export interface CustomModelOverlay extends ModelPatch {
 	baseUrl: string;
 	cost?: Model<Api>["cost"];
 	isOAuth?: boolean;
+	/** Provider endpoint type whose catalog rules the model resolves. */
+	providerType?: string;
 }
 
 function mergeCustomModelHeaders(
@@ -74,6 +76,7 @@ export function buildCustomModelOverlay(
 	providerAuth: ProviderAuthMode | undefined,
 	providerRemoteCompaction: RemoteCompactionConfig<Api> | undefined,
 	modelDef: CustomModelDefinitionLike,
+	providerType: string | undefined,
 ): CustomModelOverlay | undefined {
 	const api = modelDef.api ?? providerApi;
 	if (!api) return undefined;
@@ -108,6 +111,7 @@ export function buildCustomModelOverlay(
 		voice: modelDef.voice,
 		speechFormats: modelDef.speechFormats,
 		isOAuth: resolveCustomModelIsOAuth(api, providerAuth),
+		providerType,
 	};
 }
 
@@ -118,6 +122,25 @@ export function inheritReferenceInput(
 	id: string,
 ): Model<Api>["input"] | undefined {
 	return reference && (reference.provider === provider || reference.id === id) ? reference.input : undefined;
+}
+
+/**
+ * Whether `reasoning_effort` is sent, and which wire value each tier maps to,
+ * are host contracts, not model facts: the global reference may belong to
+ * another provider, so only a same-provider reference lends them, as with its
+ * thinking.
+ */
+function referenceCompatForProvider(
+	reference: Model<Api> | undefined,
+	provider: string,
+): Model<Api>["compatConfig"] | undefined {
+	const compat = reference?.compatConfig;
+	if (!compat || reference.provider === provider) return compat;
+	const lent: Record<string, unknown> = { ...compat };
+	delete lent.supportsReasoningEffort;
+	delete lent.omitReasoningEffort;
+	delete lent.reasoningEffortMap;
+	return lent as Model<Api>["compatConfig"];
 }
 
 export function finalizeCustomModel(resolvedModel: CustomModelOverlay, options: CustomModelBuildOptions): Model<Api> {
@@ -139,9 +162,14 @@ export function finalizeCustomModel(resolvedModel: CustomModelOverlay, options: 
 		api: resolvedModel.api,
 		kindConfig: resolvedModel.kind,
 		provider: resolvedModel.provider,
+		providerType: resolvedModel.providerType,
 		baseUrl: resolvedModel.baseUrl,
 		reasoning: resolvedModel.reasoning ?? reference?.reasoning,
-		thinking: inheritReferenceThinking(resolvedModel.thinking, reference, resolvedModel.provider),
+		thinking: inheritReferenceThinking(
+			resolvedModel.thinking,
+			reference,
+			resolvedModel.providerType ?? resolvedModel.provider,
+		),
 		input: input as ("text" | "image")[],
 		imageInputDecoder: resolvedModel.imageInputDecoder,
 		imageCountBudget: resolvedModel.imageCountBudget,
@@ -157,7 +185,10 @@ export function finalizeCustomModel(resolvedModel: CustomModelOverlay, options: 
 		resolveHeaders: resolvedModel.resolveHeaders,
 		omitMaxOutputTokens: resolvedModel.omitMaxOutputTokens ?? reference?.omitMaxOutputTokens,
 		preferWebsockets: resolvedModel.preferWebsockets,
-		compat: mergeCompat(reference?.compatConfig, resolvedModel.compat),
+		compat: mergeCompat(
+			referenceCompatForProvider(reference, resolvedModel.providerType ?? resolvedModel.provider),
+			resolvedModel.compat,
+		),
 		tokenizer: resolvedModel.tokenizer,
 		contextPromotionTarget: resolvedModel.contextPromotionTarget,
 		compactionModel: resolvedModel.compactionModel,

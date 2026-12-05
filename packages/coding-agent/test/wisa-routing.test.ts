@@ -137,7 +137,7 @@ describe("Wisa client-facing API defaults", () => {
 			);
 			expect(
 				writeModelCache(
-					"cached:openai-models-list-context-v9",
+					"cached:openai-models-list-context-v10",
 					Date.now(),
 					cached.map(model => ({ ...model, baseUrl })),
 					true,
@@ -201,7 +201,7 @@ describe("Wisa client-facing API defaults", () => {
 			const file = join(dir, "models.json");
 			const cacheDbPath = join(dir, "cache.db");
 			const cached = await discoverModelsByProviderType({ ...config, wisaDefaults: false }, context);
-			expect(writeModelCache("wisa:openai-models-list-context-v9", Date.now(), cached, true, "", cacheDbPath)).toBe(
+			expect(writeModelCache("wisa:openai-models-list-context-v10", Date.now(), cached, true, "", cacheDbPath)).toBe(
 				"written",
 			);
 			for (const api of [undefined, "openai-completions"] as const) {

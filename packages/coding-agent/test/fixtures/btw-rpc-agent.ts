@@ -16,9 +16,9 @@ import { untilAborted } from "@oh-my-pi/pi-utils";
 // `runEphemeralTurn` (the provider stream is covered by AgentSession tests): a question
 // containing "slow" streams one chunk, then waits for its abort signal, where it writes
 // `btw-aborted` and emits a late chunk that must never reach the host; "fail" rejects;
-// a question containing "steer" answers with an `<inject>` block only when its prompt carries the
-// btw.inject steering instruction; "verify sources" pauses during synthetic tool activity;
-// anything else streams two chunks naming the number of replayed context messages.
+// a question starting with "steer" drafts an `<inject>` block only when instructed;
+// "verify sources" pauses during synthetic tool activity; anything else streams two
+// chunks naming the number of replayed context messages.
 const cwd = process.cwd();
 const authStorage = await AuthStorage.create(path.join(cwd, "auth.db"));
 authStorage.keys.setRuntime("anthropic", "test-key");
@@ -72,7 +72,7 @@ session.runEphemeralTurn = async args => {
 			timestamp: Date.now(),
 		},
 	});
-	const question = args.promptText.split("\nQuestion:\n").at(-1)!;
+	const [instruction, question = ""] = args.promptText.split("\nQuestion:\n", 2);
 	if (question.includes("verify sources")) {
 		if (args.btwTools !== "read-only") return reply("Answered without tools.");
 		const proceed = Promise.withResolvers<void>();
@@ -93,8 +93,11 @@ session.runEphemeralTurn = async args => {
 		}
 	}
 	if (question.startsWith("steer")) {
-		const instructed = args.promptText.includes("<inject>");
-		return reply(instructed ? "Try this: <inject>Fix the failing build first.</inject>" : "Fix the build first.");
+		const text = instruction?.includes("</inject>")
+			? "Draft below.\n<inject>\tFix the failing build first.  </inject>"
+			: "Fix the build first.";
+		await args.onTextDelta?.(text);
+		return reply(text);
 	}
 	if (question.includes("fail")) throw new Error("provider exploded");
 	if (question.includes("slow")) {

@@ -174,7 +174,7 @@ export function startMemoryStartupTask(options: {
 }
 
 interface MemoryInstructionSession {
-	sessionManager: Pick<AgentSession["sessionManager"], "getSessionFile">;
+	sessionManager: Pick<AgentSession["sessionManager"], "getSessionFile" | "getBranch" | "appendCustomEntry">;
 	agent?: { state: { messages: readonly unknown[] } };
 }
 
@@ -199,10 +199,10 @@ interface CachedMemoryToolDeveloperInstructions {
 }
 
 const memoryToolDeveloperInstructionsBySession = new WeakMap<
-	MemoryInstructionSession,
+	MemoryInstructionSession["sessionManager"],
 	CachedMemoryToolDeveloperInstructions
 >();
-const memoryToolDeveloperInstructionsByProject = new Map<string, MemoryToolDeveloperInstructionsSnapshot | undefined>();
+const memoryToolDeveloperInstructionsByProject = new Map<string, MemoryToolDeveloperInstructionsSnapshot>();
 
 function memoryInstructionProjectKey(agentDir: string, cwd: string): string {
 	return JSON.stringify([agentDir, normalizeScopeCwd(path.resolve(cwd))]);
@@ -212,20 +212,66 @@ function getMemoryInstructionSessionFile(session: MemoryInstructionSession): str
 	return session.sessionManager.getSessionFile() ?? undefined;
 }
 
+// The session's branch records the snapshot its prompt was built from, so a resumed
+// process reuses it instead of rereading files another session may have changed.
+const MEMORY_SNAPSHOT_ENTRY_TYPE = "memory-snapshot";
+
+// Persist only operational memory. Project notes can come from an Obsidian vault,
+// whose selection, permission and availability must be checked on a fresh load.
+interface PersistedMemoryToolDeveloperInstructionsSnapshot
+	extends Pick<MemoryToolDeveloperInstructionsSnapshot, "summary" | "learned"> {
+	root: string;
+}
+
+function isPersistedMemoryToolDeveloperInstructionsSnapshot(
+	value: unknown,
+): value is PersistedMemoryToolDeveloperInstructionsSnapshot {
+	if (typeof value !== "object" || value === null) return false;
+	const { root, summary, learned } = value as { root?: unknown; summary?: unknown; learned?: unknown };
+	return typeof root === "string" && typeof summary === "string" && typeof learned === "string";
+}
+
+/** The latest recorded snapshot on the branch for `root`; an empty record (after `clear`) yields undefined. */
+function readPersistedMemoryToolDeveloperInstructionsSnapshot(
+	session: MemoryInstructionSession,
+	root: string,
+): PersistedMemoryToolDeveloperInstructionsSnapshot | undefined {
+	const branch = session.sessionManager.getBranch();
+	for (let i = branch.length - 1; i >= 0; i--) {
+		const entry = branch[i];
+		if (entry.type === "custom" && entry.customType === MEMORY_SNAPSHOT_ENTRY_TYPE) {
+			if (!isPersistedMemoryToolDeveloperInstructionsSnapshot(entry.data) || entry.data.root !== root) {
+				return undefined;
+			}
+			return entry.data;
+		}
+	}
+	return undefined;
+}
+
+function recordMemoryToolDeveloperInstructionsSnapshot(
+	session: MemoryInstructionSession,
+	root: string,
+	snapshot: MemoryToolDeveloperInstructionsSnapshot,
+): void {
+	const { summary, learned } = snapshot;
+	session.sessionManager.appendCustomEntry(MEMORY_SNAPSHOT_ENTRY_TYPE, { root, summary, learned });
+}
+
+function readMemoryProjectKnowledge(agentDir: string, cwd: string, settings: Settings): Promise<ProjectKnowledge | null> {
+	return readProjectKnowledge(agentDir, cwd, settings).catch(error => {
+		logger.warn("Project knowledge source could not be read", { cwd, error: String(error) });
+		return null;
+	});
+}
+
 async function readMemoryToolDeveloperInstructionsSnapshot(
 	memoryRoot: string,
 	agentDir: string,
 	cwd: string,
 	settings: Settings,
-): Promise<MemoryToolDeveloperInstructionsSnapshot | undefined> {
-	const cfg = loadMemoryConfig(settings);
-	if (!cfg.enabled) return undefined;
-
-	const knowledge = await readProjectKnowledge(agentDir, cwd, settings).catch(error => {
-		logger.warn("Project knowledge source could not be read", { cwd, error: String(error) });
-		return null;
-	});
-	return readMemorySnapshot(memoryRoot, knowledge);
+): Promise<MemoryToolDeveloperInstructionsSnapshot> {
+	return readMemorySnapshot(memoryRoot, await readMemoryProjectKnowledge(agentDir, cwd, settings));
 }
 
 async function readMemorySummary(memoryRoot: string): Promise<string> {
@@ -241,13 +287,21 @@ export async function readMemorySnapshot(
 	memoryRoot: string,
 	knowledge?: ProjectKnowledge | null,
 ): Promise<MemoryToolDeveloperInstructionsSnapshot> {
-	const localNotes = knowledge === undefined || knowledge?.source === "local";
 	const [summary, learned, notes] = await Promise.all([
 		readMemorySummary(memoryRoot),
 		readLearnedLessons(memoryRoot),
-		localNotes ? readNeutralizedLines(memoryRoot, MEMORY_NOTES_FILE) : "",
+		readMemoryNotes(memoryRoot, knowledge),
 	]);
-	if (localNotes) return { notes, summary, learned };
+	return { ...notes, summary, learned };
+}
+
+async function readMemoryNotes(
+	memoryRoot: string,
+	knowledge?: ProjectKnowledge | null,
+): Promise<Pick<MemoryToolDeveloperInstructionsSnapshot, "notes" | "vaultNotes">> {
+	if (knowledge === undefined || knowledge?.source === "local") {
+		return { notes: await readNeutralizedLines(memoryRoot, MEMORY_NOTES_FILE) };
+	}
 	const lines: string[] = [];
 	if (knowledge?.source === "obsidian" && knowledge.status === "ready") {
 		for (const note of knowledge.notes) lines.push(`- ${normalizeLearnedText(note.text, MAX_MEMORY_NOTE_CHARS)}`);
@@ -255,7 +309,7 @@ export async function readMemorySnapshot(
 			lines.push(`- Approved lesson: ${normalizeLearnedText(lesson.text, MAX_LEARNED_CONTENT_CHARS)}`);
 		}
 	}
-	return { notes: lines.join("\n"), vaultNotes: true, summary, learned };
+	return { notes: lines.join("\n"), vaultNotes: true };
 }
 
 /** What one project's memory contributes to a new session's prompt, within the injection budget. */
@@ -348,7 +402,7 @@ function cacheMemoryToolDeveloperInstructions(
 	settings: Settings,
 ): string | undefined {
 	const value = renderMemoryToolDeveloperInstructionsSnapshot(snapshot, settings);
-	memoryToolDeveloperInstructionsBySession.set(session, { sessionFile, projectKey, snapshot, value });
+	memoryToolDeveloperInstructionsBySession.set(session.sessionManager, { sessionFile, projectKey, snapshot, value });
 	return value;
 }
 
@@ -358,7 +412,10 @@ function cacheMemoryToolDeveloperInstructions(
  * `/memory clear`.
  */
 export function clearMemoryToolDeveloperInstructionsCache(session: MemoryInstructionSession | undefined): void {
-	if (session) memoryToolDeveloperInstructionsBySession.delete(session);
+	if (!session) return;
+	memoryToolDeveloperInstructionsBySession.delete(session.sessionManager);
+	// An empty record ends the recorded snapshot, so a resumed process rereads the files.
+	session.sessionManager.appendCustomEntry(MEMORY_SNAPSHOT_ENTRY_TYPE);
 }
 
 /**
@@ -381,18 +438,27 @@ export async function refreshMemoryToolDeveloperInstructionsCacheAfterStartup(
 	if (memoryConversationStarted(session)) return;
 	const sessionFile = getMemoryInstructionSessionFile(session);
 	const projectKey = memoryInstructionProjectKey(agentDir, cwd);
-	const cached = memoryToolDeveloperInstructionsBySession.get(session);
+	const cached = memoryToolDeveloperInstructionsBySession.get(session.sessionManager);
 	const root = getMemoryRoot(agentDir, cwd);
 	const enabled = loadMemoryConfig(settings).enabled;
 	const summary = enabled ? await readMemorySummary(root) : "";
 	if (memoryConversationStarted(session)) return;
-	const baseline = memoryToolDeveloperInstructionsByProject.get(projectKey);
+	const recorded = readPersistedMemoryToolDeveloperInstructionsSnapshot(session, root);
 	const cachedSnapshot =
 		cached && cached.sessionFile === sessionFile && cached.projectKey === projectKey ? cached.snapshot : undefined;
-	const prior = cachedSnapshot ?? baseline;
+	// A session's record takes precedence over the shared baseline, which another session may have replaced.
+	const prior = cachedSnapshot ?? (recorded ? undefined : memoryToolDeveloperInstructionsByProject.get(projectKey));
 	const snapshot = enabled
-		? { notes: prior?.notes ?? "", vaultNotes: prior?.vaultNotes, summary, learned: prior?.learned ?? "" }
+		? {
+				notes: prior?.notes ?? "",
+				vaultNotes: prior?.vaultNotes,
+				summary,
+				learned: recorded?.learned ?? prior?.learned ?? "",
+			}
 		: undefined;
+	if (snapshot && (recorded?.summary !== snapshot.summary || recorded?.learned !== snapshot.learned)) {
+		recordMemoryToolDeveloperInstructionsSnapshot(session, root, snapshot);
+	}
 	cacheMemoryToolDeveloperInstructions(session, sessionFile, projectKey, snapshot, settings);
 }
 
@@ -409,6 +475,7 @@ export async function buildMemoryToolDeveloperInstructions(
 	settings: Settings,
 	session?: MemoryInstructionSession,
 ): Promise<string | undefined> {
+	if (!loadMemoryConfig(settings).enabled) return undefined;
 	const root = getMemoryRoot(agentDir, cwd);
 	const projectKey = memoryInstructionProjectKey(agentDir, cwd);
 	if (!session) {
@@ -418,7 +485,7 @@ export async function buildMemoryToolDeveloperInstructions(
 	}
 
 	const sessionFile = getMemoryInstructionSessionFile(session);
-	const cached = memoryToolDeveloperInstructionsBySession.get(session);
+	const cached = memoryToolDeveloperInstructionsBySession.get(session.sessionManager);
 	if (cached && cached.sessionFile === sessionFile && cached.projectKey === projectKey) {
 		if (cached.snapshot?.vaultNotes && !cfgVaultEnabled.get(settings)) {
 			return renderMemoryToolDeveloperInstructionsSnapshot(cached.snapshot, settings);
@@ -426,7 +493,19 @@ export async function buildMemoryToolDeveloperInstructions(
 		return cached.value;
 	}
 
-	const snapshot = await readMemoryToolDeveloperInstructionsSnapshot(root, agentDir, cwd, settings);
+	const persisted = readPersistedMemoryToolDeveloperInstructionsSnapshot(session, root);
+	const snapshot = persisted
+		? {
+				summary: persisted.summary,
+				learned: persisted.learned,
+				...(await readMemoryNotes(root, await readMemoryProjectKnowledge(agentDir, cwd, settings))),
+			}
+		: await readMemoryToolDeveloperInstructionsSnapshot(root, agentDir, cwd, settings);
+	if (!persisted) {
+		// Only a fresh read may seed the shared fallback for startup without a session build.
+		memoryToolDeveloperInstructionsByProject.set(projectKey, snapshot);
+		recordMemoryToolDeveloperInstructionsSnapshot(session, root, snapshot);
+	}
 	return cacheMemoryToolDeveloperInstructions(session, sessionFile, projectKey, snapshot, settings);
 }
 
@@ -1470,11 +1549,14 @@ async function completeMemoryPrompt(
 					// OpenAI chat-completions owns its transient retries in the HTTP
 					// transport; never restart that budget at the provider/oneshot layers.
 					maxHttpAttempts: model.api === "openai-completions" ? 3 : undefined,
-					onAttempt: message => journal?.(message, request.input),
 				},
 			);
 		},
-		{ provider: model.provider, maxAttempts: model.api === "openai-completions" ? 1 : undefined },
+		{
+			provider: model.provider,
+			maxAttempts: model.api === "openai-completions" ? 1 : undefined,
+			onAttempt: message => journal?.(message, request.input),
+		},
 	);
 }
 

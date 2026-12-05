@@ -43,7 +43,7 @@ interface RunningBtw {
 	record: BtwHistoryRecord;
 	store: BtwHistoryStore;
 	abort: AbortController;
-	/** `btw.inject` when the question was asked. */
+	/** The turn asked for a steering prompt in an `<inject>` block. */
 	inject: boolean;
 	activity?: BtwToolActivity[];
 }
@@ -111,8 +111,10 @@ export class RpcBtwController {
 	/**
 	 * Start a side question (or a follow-up in topic `recordId`); resolves once it is
 	 * checkpointed as running. The turn itself starts after the caller has answered.
+	 * `inject` overrides `btw.inject` for this turn. When enabled, the completed turn's
+	 * `btw_record` frame carries the parsed steering prompt if the answer includes one.
 	 */
-	async ask(question: string, recordId?: string): Promise<RpcBtwHistoryRecord> {
+	async ask(question: string, recordId?: string, inject?: boolean): Promise<RpcBtwHistoryRecord> {
 		const trimmed = typeof question === "string" ? question.trim() : "";
 		if (!trimmed) throw new Error("btw requires a non-empty question");
 		if (this.#startingTopic !== undefined || this.#running) {
@@ -142,7 +144,7 @@ export class RpcBtwController {
 				record,
 				store,
 				abort: new AbortController(),
-				inject: cfgBtwInject.get(this.#session.settings),
+				inject: inject ?? cfgBtwInject.get(this.#session.settings),
 			};
 			this.#running = running;
 			this.#output({ type: "btw_record", record: this.#toRpc(record) });
@@ -151,7 +153,7 @@ export class RpcBtwController {
 				this.#finish(running, { status: "cancelled" });
 				throw new Error(CANCELLED_WHILE_STARTING);
 			}
-			// A macrotask: the `btw` response is written first, so it never trails this turn's frames.
+			// Start the model on a macrotask so the response precedes its deltas and tool activity.
 			setTimeout(() => void this.#run(running, trimmed, history, conversationKey), 0);
 			return this.#toRpc(record);
 		} finally {
@@ -408,15 +410,18 @@ export class RpcBtwController {
 		this.#running = undefined;
 		running.record = patchLatestBtwTurn(running.record, { ...patch, updatedAt: nextBtwUpdate(running.record) });
 		running.activity = undefined;
+		const inject = running.inject ? getBtwRecordInject(running.record) : undefined;
 		const latest = getBtwLatestTurn(running.record);
-		// Standalone still requires a draft; Studio can explicitly send the original question instead.
+		// Standalone requires a draft; Studio can explicitly send the original question instead.
 		if (running.inject && latest.status === "complete") {
-			const text =
-				getBtwRecordInject(running.record) ??
-				(process.env.WISA_STUDIO_DEFAULTS === "1" ? latest.question : undefined);
+			const text = inject ?? (process.env.WISA_STUDIO_DEFAULTS === "1" ? latest.question : undefined);
 			if (text !== undefined) this.#injects.set(getBtwTurnKey(running.record), { text, state: "ready" });
 		}
-		this.#output({ type: "btw_record", record: this.#toRpc(running.record) });
+		this.#output({
+			type: "btw_record",
+			record: this.#toRpc(running.record),
+			...(inject === undefined ? {} : { inject }),
+		});
 		const write = running.store.upsert(running.record).then(
 			() => {
 				this.#unsaved.delete(running.record.id);

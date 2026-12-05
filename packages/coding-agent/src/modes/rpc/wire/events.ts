@@ -189,15 +189,8 @@ export const eventDefs = {
 	QueueUpdateEvent: doc(
 		{
 			type: "'queue_update'",
-			steering: "string[]",
-			followUp: "string[]",
-			liveSteered: absentAs(
-				doc(
-					"number.integer",
-					"Leading `steering` entries the agent already took (live steering inside the streaming response, or steering on its way into the next request); `remove_queued_message` cannot reach them.",
-				),
-				0,
-			),
+			steering: "QueuedMessage[]",
+			followUp: "QueuedMessage[]",
 		},
 		"Coalesced snapshot of the displayable steering/follow-up queue, sent whenever it changes.",
 	),

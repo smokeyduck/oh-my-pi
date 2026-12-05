@@ -9,7 +9,9 @@ import {
 	readProjectKnowledge,
 } from "@oh-my-pi/pi-coding-agent/memories/project-knowledge";
 import { eraseMemory } from "@oh-my-pi/pi-coding-agent/memories/workbench";
+import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { TempDir } from "@oh-my-pi/pi-utils";
+import { ZERO_USAGE } from "../helpers/agent-session-9";
 
 const enabled = Settings.isolated({ "memory.backend": "local", "vault.enabled": true });
 const disabled = Settings.isolated({ "memory.backend": "local", "vault.enabled": false });
@@ -77,7 +79,7 @@ describe("Obsidian project knowledge", () => {
 		expect(prompt).toContain("Operational summary");
 		expect(prompt).toContain("Automatic lesson");
 		expect(prompt).not.toContain("Previous local note");
-		const session = { sessionManager: { getSessionFile: () => "/session.jsonl" } };
+		const session = { sessionManager: SessionManager.inMemory(cwd) };
 		expect(await buildMemoryToolDeveloperInstructions(agentDir, cwd, enabled, session)).toContain("Project note");
 		expect(await buildMemoryToolDeveloperInstructions(agentDir, cwd, disabled, session)).not.toContain("Project note");
 		expect(await buildMemoryToolDeveloperInstructions(agentDir, otherCwd, enabled, session)).not.toContain("Project note");
@@ -126,6 +128,24 @@ describe("Obsidian project knowledge", () => {
 		await bind();
 		const add = { kind: "knowledge-entry", action: "add", entryKind: "note", vault, text: "Vault-only note" } as const;
 		await editProjectKnowledge(agentDir, cwd, enabled, add);
+		const sessionDir = path.join(agentDir, "sessions");
+		const session = SessionManager.create(cwd, sessionDir);
+		session.appendMessage({ role: "user", content: "hello", timestamp: 1 });
+		session.appendMessage({
+			role: "assistant",
+			content: [{ type: "text", text: "hi" }],
+			api: "anthropic-messages",
+			provider: "anthropic",
+			model: "test",
+			usage: ZERO_USAGE,
+			stopReason: "stop",
+			timestamp: 2,
+		});
+		expect(await buildMemoryToolDeveloperInstructions(agentDir, cwd, enabled, { sessionManager: session }))
+			.toContain("Vault-only note");
+		await session.flush();
+		const sessionFile = session.getSessionFile();
+		if (!sessionFile) throw new Error("Missing session file");
 		await expect(editProjectKnowledge(agentDir, cwd, disabled, add)).rejects.toThrow("vault.enabled");
 		await expect(editLocalKnowledgeNote(agentDir, cwd, () => {
 			throw new Error("Must not write to local Memory");
@@ -145,9 +165,13 @@ describe("Obsidian project knowledge", () => {
 		await fs.symlink(foreign, directory, process.platform === "win32" ? "junction" : "dir");
 		expect(await readProjectKnowledge(agentDir, cwd, enabled)).toEqual({ source: "obsidian", status: "unavailable", vault });
 		await expect(editProjectKnowledge(agentDir, cwd, enabled, add)).rejects.toThrow("real Obsidian vault directory");
+		await Bun.write(path.join(root, "memory_summary.md"), "Updated operational summary");
 		expect(await fs.readdir(foreign)).toEqual([]);
-		const unavailable = await buildMemoryToolDeveloperInstructions(agentDir, cwd, enabled);
+		const resumed = await SessionManager.open(sessionFile, sessionDir);
+		const unavailable = await buildMemoryToolDeveloperInstructions(agentDir, cwd, enabled, { sessionManager: resumed });
 		expect(unavailable).toContain("Operational summary");
+		expect(unavailable).not.toContain("Updated operational summary");
+		expect(unavailable).not.toContain("Vault-only note");
 		expect(unavailable).not.toContain("Never fall back to this");
 		await expect(editProjectKnowledge(agentDir, cwd, disabled, { kind: "knowledge-source", vault: null, previous: vault }))
 			.resolves.toEqual({ ok: true });

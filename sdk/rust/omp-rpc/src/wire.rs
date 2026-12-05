@@ -2998,6 +2998,17 @@ pub struct QueuedMessagesState {
 	pub live_steered: i64,
 }
 
+/// User-authored queued input and its stable id; entries the agent already took are read-only.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QueuedMessage {
+	pub id: String,
+	pub text: String,
+	pub editable: bool,
+	pub timestamp: f64,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub images: Option<Vec<ImageContent>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolDescriptor {
 	pub name: String,
@@ -3222,6 +3233,9 @@ pub struct BashResult {
 	pub exit_code: Option<i64>,
 	#[serde(rename = "timedOut", default, skip_serializing_if = "Option::is_none")]
 	pub timed_out: Option<bool>,
+	/// The shell stopped delivering output before the command's output ended, so `output` lacks its tail; `exitCode` is still the command's own.
+	#[serde(rename = "outputIncomplete", default, skip_serializing_if = "Option::is_none")]
+	pub output_incomplete: Option<bool>,
 	#[serde(rename = "artifactId", default, skip_serializing_if = "Option::is_none")]
 	pub artifact_id: Option<String>,
 	#[serde(rename = "artifactElidedBytes", default, skip_serializing_if = "Option::is_none")]
@@ -3421,6 +3435,8 @@ pub struct PromoteQueuedMessageResult {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RestoredQueuedMessage {
 	pub text: String,
+	#[serde(rename = "richText", default, skip_serializing_if = "Option::is_none")]
+	pub rich_text: Option<Value>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub images: Option<Vec<ImageContent>>,
 }
@@ -4244,12 +4260,9 @@ pub struct GoalUpdatedEvent {
 /// Coalesced snapshot of the displayable steering/follow-up queue, sent whenever it changes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QueueUpdateEvent {
-	pub steering: Vec<String>,
+	pub steering: Vec<QueuedMessage>,
 	#[serde(rename = "followUp")]
-	pub follow_up: Vec<String>,
-	/// Leading `steering` entries the agent already took (live steering inside the streaming response, or steering on its way into the next request); `remove_queued_message` cannot reach them.
-	#[serde(rename = "liveSteered", default = "default_queue_update_event_live_steered")]
-	pub live_steered: i64,
+	pub follow_up: Vec<QueuedMessage>,
 }
 
 /// A session event, discriminated by `type`; `set_event_filter` selects which are sent.
@@ -4672,10 +4685,13 @@ pub struct BtwDeltaEvent {
 	pub delta: String,
 }
 
-/// Full side-question record when the latest turn or its tool activity changes.
+/// Full side-question record when the latest turn, its tool activity, or its steering send state changes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BtwRecordEvent {
 	pub record: BtwHistoryRecord,
+	/// Steering prompt parsed from the completed turn's `<inject>` block; not the record's send state.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub inject: Option<String>,
 }
 
 /// Output of a builtin slash command.
@@ -5579,7 +5595,7 @@ pub enum RpcNotification {
 	DictationEnd(DictationEndEvent),
 	/// Text appended to the running side question's latest answer.
 	BtwDelta(BtwDeltaEvent),
-	/// Full side-question record when the latest turn or its tool activity changes.
+	/// Full side-question record when the latest turn, its tool activity, or its steering send state changes.
 	BtwRecord(BtwRecordEvent),
 	/// Output of a builtin slash command.
 	CommandOutput(CommandOutputEvent),
@@ -6326,6 +6342,9 @@ pub struct BtwParams {
 	pub question: String,
 	#[serde(rename = "recordId", default, skip_serializing_if = "Option::is_none")]
 	pub record_id: Option<String>,
+	/// Override `btw.inject` for this turn; when enabled, ask for a steering prompt for the main session in an `<inject>` block.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub inject: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -7105,10 +7124,6 @@ fn default_token_usage_reasoning() -> i64 {
 
 fn default_auto_retry_end_event_retry_errors() -> Vec<Map<String, Value>> {
 	serde_json::from_str("[]").expect("valid wire default")
-}
-
-fn default_queue_update_event_live_steered() -> i64 {
-	serde_json::from_str("0").expect("valid wire default")
 }
 
 fn default_ask_question_multi() -> bool {
@@ -8505,6 +8520,9 @@ pub struct BtwCommand {
 	pub question: String,
 	#[serde(rename = "recordId", default, skip_serializing_if = "Option::is_none")]
 	pub record_id: Option<String>,
+	/// Override `btw.inject` for this turn; when enabled, ask for a steering prompt for the main session in an `<inject>` block.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub inject: Option<bool>,
 }
 
 impl Command for BtwCommand {

@@ -33,6 +33,8 @@ describe("RPC /btw", () => {
 		client = rpc;
 		const deltas: string[] = [];
 		const records: RpcBtwHistoryRecord[] = [];
+		/** Every `btw_record` frame's parsed draft, in arrival order. */
+		const injects: Array<string | undefined> = [];
 		const waiters: Array<() => void> = [];
 		const wake = () => {
 			for (const resolve of waiters.splice(0)) resolve();
@@ -41,8 +43,9 @@ describe("RPC /btw", () => {
 			deltas.push(frame.delta);
 			wake();
 		});
-		rpc.onBtwRecord(record => {
+		rpc.onBtwRecord((record, inject) => {
 			records.push(record);
+			injects.push(inject);
 			wake();
 		});
 		rpc.onSessionEvent(wake);
@@ -75,7 +78,7 @@ describe("RPC /btw", () => {
 			await until(() => deltas[0]);
 			return record;
 		};
-		return { rpc, deltas, records, until, settled, slow };
+		return { rpc, deltas, records, injects, until, settled, slow };
 	}
 
 	test("streams a side answer into history without touching the transcript", async () => {
@@ -165,6 +168,25 @@ describe("RPC /btw", () => {
 		expect(await Bun.file(title).text()).toBe("/sitrep");
 	}, 30_000);
 
+	test("an inject turn drafts a steering prompt that its completed frame carries parsed", async () => {
+		const { rpc, injects, settled } = await start();
+		const asked = await rpc.btw("steer the main agent", undefined, true);
+		expect(await settled(asked.id)).toMatchObject({
+			status: "complete",
+			answer: "Draft below.\n<inject>\tFix the failing build first.  </inject>",
+			inject: "ready",
+		});
+		// Started frame has none; the completed frame carries the block as the TUI sends it.
+		expect(injects).toEqual([undefined, "Fix the failing build first."]);
+
+		// The flag is per turn: a follow-up without it neither asks for nor reports a block.
+		await rpc.btw("and then?", asked.id);
+		expect((await settled(asked.id)).followUps).toMatchObject([
+			{ question: "and then?", status: "complete", answer: "Answer with 2 context messages." },
+		]);
+		expect(injects.slice(2)).toEqual([undefined, undefined]);
+	}, 30_000);
+
 	test("one side question runs at a time and can be cancelled", async () => {
 		const { rpc, deltas, slow: startSlow, settled } = await start();
 		const slow = await startSlow();
@@ -188,7 +210,7 @@ describe("RPC /btw", () => {
 	}, 30_000);
 
 	test("with btw.inject on, a drafted steering prompt is sent to the main session once", async () => {
-		const { rpc, settled } = await start({ BTW_INJECT: "1" });
+		const { rpc, settled, injects } = await start({ BTW_INJECT: "1" });
 		const started = await rpc.btw("steer the main agent");
 		const done = await settled(started.id);
 		expect(done).toMatchObject({ status: "complete", inject: "ready" });
@@ -202,10 +224,20 @@ describe("RPC /btw", () => {
 		// Sent once: a second request reports it sent without sending again.
 		expect(await rpc.btwInject(started.id)).toEqual({ sent: true });
 		expect((await rpc.getMessages()).filter(message => message.role === "user")).toHaveLength(sent.length);
+
+		// The RPC flag can turn off drafting and sending for a single turn despite the setting.
+		const muted = await rpc.btw("steer again", started.id, false);
+		const followUp = await settled(muted.id, 1);
+		expect(followUp.followUps).toMatchObject([{ status: "complete", answer: "Fix the build first." }]);
+		expect(injects.slice(-2)).toEqual([undefined, undefined]);
+		expect(followUp).not.toHaveProperty("inject");
+		expect(await rejectionOf(rpc.btwInject(muted.id))).toMatchObject({
+			message: expect.stringContaining("no steering prompt"),
+		});
 	});
 
 	test("Studio prefers a draft and otherwise sends the latest original question only on request", async () => {
-		const { rpc, settled } = await start({ WISA_STUDIO_DEFAULTS: "1" });
+		const { rpc, settled, injects } = await start({ WISA_STUDIO_DEFAULTS: "1" });
 		const topic = await rpc.btw("steer the main agent");
 		expect(await settled(topic.id)).toMatchObject({ inject: "ready" });
 		expect((await rpc.getMessages()).filter(message => message.role === "user")).toEqual([]);
@@ -218,6 +250,7 @@ describe("RPC /btw", () => {
 			inject: "ready",
 			followUps: [{ question, status: "complete" }],
 		});
+		expect(injects.slice(-2)).toEqual([undefined, undefined]);
 		expect((await rpc.getMessages()).filter(message => message.role === "user")).toHaveLength(1);
 		await Promise.all([rpc.btwInject(topic.id), rpc.btwInject(topic.id)]);
 		await rpc.waitForIdle();

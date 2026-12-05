@@ -44,6 +44,7 @@ import {
 	type BrowserKindTag,
 	type CmuxBrowserHandle,
 	holdBrowser,
+	killParkedSpawnedApps,
 	type PuppeteerBrowserHandle,
 	type PuppeteerBrowserKind,
 	releaseBrowser,
@@ -1964,6 +1965,7 @@ async function releaseClosedTab(
 	try {
 		await releaseBrowser(tab.browser, {
 			kill: opts.kill ?? false,
+			ownerId: tab.ownerSessionId,
 			timeoutMs,
 			resource: `tab ${JSON.stringify(name)}`,
 		});
@@ -2084,6 +2086,7 @@ async function releaseTabInner(tab: TabSession, name: string, opts: ReleaseTabOp
 	try {
 		await releaseBrowser(tab.browser, {
 			kill: opts.kill ?? false,
+			ownerId: tab.ownerSessionId,
 			timeoutMs,
 			resource: `tab ${JSON.stringify(name)}`,
 		});
@@ -2123,6 +2126,7 @@ export async function releaseAllTabs(opts: ReleaseTabOptions = {}): Promise<numb
 	for (const name of names) {
 		if (await releaseTab(name, opts)) count++;
 	}
+	if (opts.kill) await killParkedSpawnedApps();
 	return count;
 }
 
@@ -2158,6 +2162,8 @@ export async function releaseTabsForOwner(ownerId: string, opts: ReleaseTabOptio
 		const keepPage = tab?.persist === true && tab.kindTag === "relay";
 		if (await releaseTab(name, { ...opts, keepPage })) count++;
 	}
+	// Apps this owner spawned and left running after their last tab close die with it too (issue #15953).
+	if (opts.kill) await killParkedSpawnedApps(ownerId);
 	return count;
 }
 

@@ -91,7 +91,7 @@ async function claimLiveSteer(finish: boolean) {
 	await streaming.promise;
 	await target.steer("use tabs");
 	await claimed.promise;
-	expect(target.getQueuedMessages()).toEqual({ steering: ["use tabs"], followUp: [], liveSteered: 1 });
+	expect(target.getQueuedMessages()).toMatchObject({ steering: ["use tabs"], followUp: [], liveSteered: 1 });
 	return { target, updates, running };
 }
 
@@ -122,8 +122,7 @@ describe("AgentSession queue_update events", () => {
 		expect(updates.every(update => update.steering.length === 0)).toBe(true);
 
 		// get_state's RPC-facing text snapshot matches the last emitted event.
-		expect(target.getQueuedMessages()).toEqual({ ...queueTexts(updates.at(-1)!), liveSteered: 0 });
-		// No duplicate identical consecutive events.
+		expect(target.getQueuedMessages()).toMatchObject({ ...queueTexts(updates.at(-1)!), liveSteered: 0 });
 		for (let i = 1; i < updates.length; i++) {
 			expect(updates[i]).not.toEqual(updates[i - 1]);
 		}
@@ -155,17 +154,40 @@ describe("AgentSession queue_update events", () => {
 		await target.prompt("hello");
 
 		const snapshot = { steering: ["steer one"], followUp: ["follow one", "follow two"], liveSteered: 0 };
-		expect(result).toEqual({ snapshot, removed: [true, true, true], remaining: EMPTY });
+		expect(result).toMatchObject({ snapshot, removed: [true, true, true], remaining: EMPTY });
+	});
+
+	it("replaces a rich draft with the edited text in both queue updates and the next model call", async () => {
+		let delivered: Context["messages"] | undefined;
+		const { target, updates } = create([
+			{ content: ["one"] },
+			context => {
+				delivered = context.messages;
+				return { content: ["two"] };
+			},
+		]);
+		onFirstYield(target, async () => {
+			await target.followUp("original", undefined, { richText: ["original"], voiceLanguage: "vi" });
+			const id = target.listQueuedMessages().followUp[0]!.id;
+			expect(target.editQueuedMessageById(id, "edited")).toBe(true);
+			expect(updates.at(-1)?.followUp).toMatchObject([{ id, text: "edited", richText: ["edited"] }]);
+		});
+		await target.prompt("hello");
+		const prompt = delivered?.findLast(message => message.role === "user");
+		expect(prompt?.content).toEqual([
+			{ type: "text", text: expect.stringContaining("Voice Mode / spoken input: confirmed language vi") },
+			{ type: "text", text: "edited" },
+		]);
 	});
 
 	it("announces a live steer claim and its withdrawal by the interrupt path", async () => {
 		const { target, updates, running } = await claimLiveSteer(false);
-		expect(updates.at(-1)).toEqual(EMPTY_UPDATE);
+		expect(updates.at(-1)?.steering).toMatchObject([{ text: "use tabs", editable: false }]);
 
 		// The interrupt path (Esc) is what takes a live-steered message back.
 		expect(target.clearQueue({ forInterrupt: true }).steering.map(message => message.text)).toEqual(["use tabs"]);
 		expect(updates.at(-1)).toEqual(EMPTY_UPDATE);
-		expect(target.getQueuedMessages()).toEqual({ steering: [], followUp: [], liveSteered: 0 });
+		expect(target.getQueuedMessages()).toMatchObject(EMPTY);
 		await target.abort();
 		await running;
 	});
@@ -174,10 +196,14 @@ describe("AgentSession queue_update events", () => {
 		const { target, updates, running } = await claimLiveSteer(true);
 		await running;
 
-		// A live claim is absent from the editable queue, then announced again when restored.
-		expect(updates).toContainEqual(EMPTY_UPDATE);
-		expect(updates.at(-1)?.steering).toMatchObject([{ text: "use tabs", editable: true }]);
-		expect(target.getQueuedMessages()).toEqual({ steering: ["use tabs"], followUp: [], liveSteered: 0 });
+		// The live claim is visible but read-only until restored, under the original queue ID.
+		const id = updates[0]?.steering[0]?.id;
+		expect(updates.map(update => update.steering.map(({ id, text, editable }) => ({ id, text, editable })))).toEqual([
+			[{ id, text: "use tabs", editable: true }],
+			[{ id, text: "use tabs", editable: false }],
+			[{ id, text: "use tabs", editable: true }],
+		]);
+		expect(target.getQueuedMessages()).toMatchObject({ steering: ["use tabs"], followUp: [], liveSteered: 0 });
 	});
 
 	it("drops a claimed custom steer from queue_update once the transcript records it", async () => {
@@ -206,7 +232,7 @@ describe("AgentSession queue_update events", () => {
 		firstCall.release();
 		await prepare.reached;
 		// The claim counts as pending input during preparation, never the transient empty queue before it.
-		expect(target.getQueuedMessages()).toEqual({ steering: ["STEER_CUSTOM"], followUp: [], liveSteered: 0 });
+		expect(target.getQueuedMessages()).toMatchObject({ ...queueTexts(updates.at(-1)!), liveSteered: 0 });
 		expect(queueTexts(updates.at(-1)!)).toEqual({ steering: ["STEER_CUSTOM"], followUp: [] });
 
 		// A different queue arriving mid-preparation must not freeze the claimed steer into later snapshots.
@@ -219,12 +245,12 @@ describe("AgentSession queue_update events", () => {
 		await secondCall.reached;
 		await steerCleared.promise;
 		const steerRecorded = { steering: [], followUp: ["FOLLOW_CUSTOM"], liveSteered: 0 };
-		expect(target.getQueuedMessages()).toEqual(steerRecorded);
+		expect(target.getQueuedMessages()).toMatchObject(steerRecorded);
 		expect(queueTexts(updates.at(-1)!)).toEqual({ steering: [], followUp: ["FOLLOW_CUSTOM"] });
 
 		secondCall.release();
 		await running;
-		expect(target.getQueuedMessages()).toEqual(EMPTY);
+		expect(target.getQueuedMessages()).toMatchObject(EMPTY);
 		expect(updates.at(-1)).toEqual(EMPTY_UPDATE);
 		const customs = target.sessionManager.getBranch().flatMap(e => (e.type === "custom_message" ? [e.content] : []));
 		expect(customs).toEqual(["STEER_CUSTOM", "FOLLOW_CUSTOM"]);
@@ -253,10 +279,10 @@ describe("AgentSession queue_update events", () => {
 		const running = target.prompt("hello");
 		await request.reached;
 		expect(recorded()).toBe(false);
-		expect(target.getQueuedMessages()).toEqual({ steering: [], followUp: ["later"], liveSteered: 0 });
+		expect(target.getQueuedMessages()).toMatchObject({ steering: [], followUp: ["later"], liveSteered: 0 });
 		request.release();
 		await running;
-		expect(target.getQueuedMessages()).toEqual(EMPTY);
+		expect(target.getQueuedMessages()).toMatchObject(EMPTY);
 		expect(recordedWhenUnlisted).toEqual([true]);
 	});
 });

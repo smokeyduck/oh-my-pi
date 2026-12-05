@@ -2589,6 +2589,36 @@
 			],
 			"description": "Displayable queue-chip text for pending user-authored messages; accepted verbatim by `remove_queued_message`. Input the agent already took leads its list until the transcript records it."
 		},
+		"QueuedMessage": {
+			"type": "object",
+			"properties": {
+				"id": {
+					"type": "string"
+				},
+				"text": {
+					"type": "string"
+				},
+				"editable": {
+					"type": "boolean"
+				},
+				"timestamp": {
+					"type": "number"
+				},
+				"images": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/ImageContent"
+					}
+				}
+			},
+			"required": [
+				"id",
+				"text",
+				"editable",
+				"timestamp"
+			],
+			"description": "User-authored queued input and its stable id; entries the agent already took are read-only."
+		},
 		"ToolDescriptor": {
 			"type": "object",
 			"properties": {
@@ -2966,6 +2996,10 @@
 				},
 				"timedOut": {
 					"type": "boolean"
+				},
+				"outputIncomplete": {
+					"type": "boolean",
+					"description": "The shell stopped delivering output before the command's output ended, so `output` lacks its tail; `exitCode` is still the command's own."
 				},
 				"artifactId": {
 					"type": "string"
@@ -3383,6 +3417,7 @@
 				"text": {
 					"type": "string"
 				},
+				"richText": {},
 				"images": {
 					"type": "array",
 					"items": {
@@ -5010,19 +5045,14 @@
 				"steering": {
 					"type": "array",
 					"items": {
-						"type": "string"
+						"$ref": "#/$defs/QueuedMessage"
 					}
 				},
 				"followUp": {
 					"type": "array",
 					"items": {
-						"type": "string"
+						"$ref": "#/$defs/QueuedMessage"
 					}
-				},
-				"liveSteered": {
-					"type": "integer",
-					"description": "Leading `steering` entries the agent already took (live steering inside the streaming response, or steering on its way into the next request); `remove_queued_message` cannot reach them.",
-					"default": 0
 				}
 			},
 			"required": [
@@ -5637,13 +5667,17 @@
 				},
 				"record": {
 					"$ref": "#/$defs/BtwHistoryRecord"
+				},
+				"inject": {
+					"type": "string",
+					"description": "Steering prompt parsed from the completed turn's `<inject>` block; not the record's send state."
 				}
 			},
 			"required": [
 				"type",
 				"record"
 			],
-			"description": "Full side-question record when the latest turn or its tool activity changes."
+			"description": "Full side-question record when the latest turn, its tool activity, or its steering send state changes."
 		},
 		"CommandOutputEvent": {
 			"type": "object",
@@ -8428,6 +8462,10 @@
 				},
 				"recordId": {
 					"type": "string"
+				},
+				"inject": {
+					"type": "boolean",
+					"description": "Override `btw.inject` for this turn; when enabled, ask for a steering prompt for the main session in an `<inject>` block."
 				}
 			},
 			"required": [

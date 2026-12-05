@@ -597,6 +597,16 @@ class QueuedMessagesState:
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
+class QueuedMessage:
+    """User-authored queued input and its stable id; entries the agent already took are read-only."""
+    id: str
+    text: str
+    editable: bool
+    timestamp: float
+    images: tuple[ImageContent, ...] | None = None
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
 class ToolDescriptor:
     name: str
     description: str
@@ -712,6 +722,8 @@ class BashResult:
     output_bytes: int
     exit_code: int | None = None
     timed_out: bool | None = None
+    output_incomplete: bool | None = None
+    """The shell stopped delivering output before the command's output ended, so `output` lacks its tail; `exitCode` is still the command's own."""
     artifact_id: str | None = None
     artifact_elided_bytes: int | None = None
     elided_bytes: int | None = None
@@ -872,6 +884,7 @@ class PromoteQueuedMessageResult:
 class RestoredQueuedMessage:
     """Queued user content withdrawn from the queue, as the editor would restore it."""
     text: str
+    rich_text: JsonValue | None = None
     images: tuple[ImageContent, ...] | None = None
 
 
@@ -1443,10 +1456,8 @@ class GoalUpdatedEvent:
 class QueueUpdateEvent:
     """Coalesced snapshot of the displayable steering/follow-up queue, sent whenever it changes."""
     type: Literal["queue_update"] = "queue_update"
-    steering: tuple[str, ...]
-    follow_up: tuple[str, ...]
-    live_steered: int = 0
-    """Leading `steering` entries the agent already took (live steering inside the streaming response, or steering on its way into the next request); `remove_queued_message` cannot reach them."""
+    steering: tuple[QueuedMessage, ...]
+    follow_up: tuple[QueuedMessage, ...]
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
@@ -1628,9 +1639,11 @@ class BtwDeltaEvent:
 
 @dataclass(slots=True, frozen=True, kw_only=True)
 class BtwRecordEvent:
-    """Full side-question record when the latest turn or its tool activity changes."""
+    """Full side-question record when the latest turn, its tool activity, or its steering send state changes."""
     type: Literal["btw_record"] = "btw_record"
     record: BtwHistoryRecord
+    inject: str | None = None
+    """Steering prompt parsed from the completed turn's `<inject>` block; not the record's send state."""
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
@@ -2311,6 +2324,17 @@ def parse_queued_messages_state(value: object, path: str = "QueuedMessagesState"
     )
 
 
+def parse_queued_message(value: object, path: str = "QueuedMessage") -> QueuedMessage:
+    payload = expect_object(value, path)
+    return QueuedMessage(
+        id=required(payload, "id", decode_str, path),
+        text=required(payload, "text", decode_str, path),
+        editable=required(payload, "editable", decode_bool, path),
+        timestamp=required(payload, "timestamp", decode_float, path),
+        images=optional(payload, "images", array(parse_image_content), path),
+    )
+
+
 def parse_tool_descriptor(value: object, path: str = "ToolDescriptor") -> ToolDescriptor:
     payload = expect_object(value, path)
     return ToolDescriptor(
@@ -2422,6 +2446,7 @@ def parse_bash_result(value: object, path: str = "BashResult") -> BashResult:
         output_bytes=required(payload, "outputBytes", decode_int, path),
         exit_code=optional(payload, "exitCode", decode_int, path),
         timed_out=optional(payload, "timedOut", decode_bool, path),
+        output_incomplete=optional(payload, "outputIncomplete", decode_bool, path),
         artifact_id=optional(payload, "artifactId", decode_str, path),
         artifact_elided_bytes=optional(payload, "artifactElidedBytes", decode_int, path),
         elided_bytes=optional(payload, "elidedBytes", decode_int, path),
@@ -2579,6 +2604,7 @@ def parse_restored_queued_message(value: object, path: str = "RestoredQueuedMess
     payload = expect_object(value, path)
     return RestoredQueuedMessage(
         text=required(payload, "text", decode_str, path),
+        rich_text=optional(payload, "richText", decode_json, path),
         images=optional(payload, "images", array(parse_image_content), path),
     )
 
@@ -3200,9 +3226,8 @@ def parse_queue_update_event(value: object, path: str = "QueueUpdateEvent") -> Q
     payload = expect_object(value, path)
     required(payload, "type", cast('Decoder[Literal["queue_update"]]', literal(frozenset({"queue_update"}))), path)
     return QueueUpdateEvent(
-        steering=required(payload, "steering", array(decode_str), path),
-        follow_up=required(payload, "followUp", array(decode_str), path),
-        live_steered=defaulted(payload, "liveSteered", decode_int, path, 0),
+        steering=required(payload, "steering", array(parse_queued_message), path),
+        follow_up=required(payload, "followUp", array(parse_queued_message), path),
     )
 
 
@@ -3407,6 +3432,7 @@ def parse_btw_record_event(value: object, path: str = "BtwRecordEvent") -> BtwRe
     required(payload, "type", cast('Decoder[Literal["btw_record"]]', literal(frozenset({"btw_record"}))), path)
     return BtwRecordEvent(
         record=required(payload, "record", parse_btw_history_record, path),
+        inject=optional(payload, "inject", decode_str, path),
     )
 
 
@@ -4515,12 +4541,14 @@ class WireClient:
         params["accepted"] = accepted
         self._command("predict_word_feedback", params)
 
-    def btw(self, question: str, *, record_id: str | None = None) -> BtwHistoryRecord:
+    def btw(self, question: str, *, record_id: str | None = None, inject: bool | None = None) -> BtwHistoryRecord:
         """Ask a side question, or a follow-up in topic `recordId`; returns the record once it is running."""
         params: dict[str, object] = {}
         params["question"] = question
         if record_id is not None:
             params["recordId"] = record_id
+        if inject is not None:
+            params["inject"] = inject
         return required(expect_object(self._command("btw", params), "btw"), "record", parse_btw_history_record, "btw")
 
     def btw_cancel(self, record_id: str | None = None) -> bool:
@@ -4628,7 +4656,7 @@ class WireClient:
         return self._listen("btw_delta", listener)
 
     def on_btw_record(self, listener: Callable[[BtwRecordEvent], None]) -> Callable[[], None]:
-        """Subscribe to `btw_record`: Full side-question record when the latest turn or its tool activity changes."""
+        """Subscribe to `btw_record`: Full side-question record when the latest turn, its tool activity, or its steering send state changes."""
         return self._listen("btw_record", listener)
 
     def on_command_output(self, listener: Callable[[CommandOutputEvent], None]) -> Callable[[], None]:
@@ -4939,6 +4967,7 @@ __all__ = [
     "PythonExecutionMessage",
     "QueueMode",
     "QueueUpdateEvent",
+    "QueuedMessage",
     "QueuedMessageQueue",
     "QueuedMessagesState",
     "ReadyEvent",
@@ -5151,6 +5180,7 @@ __all__ = [
     "parse_prompt_result_event",
     "parse_python_execution_message",
     "parse_queue_update_event",
+    "parse_queued_message",
     "parse_queued_messages_state",
     "parse_ready_event",
     "parse_redacted_thinking_content",

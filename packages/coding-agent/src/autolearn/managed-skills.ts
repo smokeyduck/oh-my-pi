@@ -21,9 +21,17 @@ export const MAX_MANAGED_SKILL_BYTES = 64_000;
 
 const SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
-/** Resolve the isolated managed-skills directory (`~/.omp/agent/managed-skills`). */
+/** The Studio Work host shares the agent profile, but not learned skills. */
+export function usesWorkManagedSkills(): boolean {
+	return process.env.WISA_STUDIO_DEFAULTS === "1" && process.env.WISA_RPC_HOST_MODE === "work";
+}
+
 export function getManagedSkillsDir(agentDir: string = getAgentDir()): string {
-	return path.join(agentDir, "managed-skills");
+	return path.join(agentDir, usesWorkManagedSkills() ? "work-managed-skills" : "managed-skills");
+}
+
+export function managedSkillDisableId(name: string): string {
+	return `${usesWorkManagedSkills() ? "work-skill" : "skill"}:${name}`;
 }
 
 /**

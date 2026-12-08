@@ -14,6 +14,7 @@
  *   reconnect and `session.refreshMCPTools`).
  */
 import { getMCPConfigPath } from "@oh-my-pi/pi-utils";
+import { managedSkillDisableId, usesWorkManagedSkills } from "../../autolearn/managed-skills";
 import { clearPluginRootsAndCaches } from "../../discovery/helpers";
 import { PluginManager } from "../../extensibility/plugins";
 import { parsePluginId } from "../../extensibility/plugins/marketplace";
@@ -25,7 +26,7 @@ import type { AgentSession } from "../../session/agent-session";
 import { cfgDisabledExtensions } from "../../extensibility/settings";
 import { cfgMcpAllowedServers, cfgMcpEnableProjectConfig } from "../../mcp/settings";
 import { resolveMCPTransformContext } from "../../mcp/transforms";
-import { createDomainMarketplaceManager } from "./rpc-domains";
+import { buildRpcSkillsResult, createDomainMarketplaceManager } from "./rpc-domains";
 import { capturePluginActivationState, classifyPluginActivation } from "./rpc-marketplace";
 import type { RpcMcpActionResult, RpcPluginSetEnabledResult } from "./rpc-types";
 
@@ -62,7 +63,10 @@ export async function applyRpcSkillEnabled(
 	enabled: boolean,
 ): Promise<{ name: string; enabled: boolean }> {
 	if (!name.trim()) throw new Error("Skill name cannot be empty");
-	await persistDisabledExtensionsToggle(session, `skill:${name}`, enabled);
+	const managed =
+		usesWorkManagedSkills() &&
+		(await buildRpcSkillsResult(session)).skills.some(skill => skill.name === name && skill.managed);
+	await persistDisabledExtensionsToggle(session, managed ? managedSkillDisableId(name) : `skill:${name}`, enabled);
 	return { name, enabled };
 }
 

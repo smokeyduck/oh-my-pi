@@ -3,6 +3,7 @@
  *
  * Skills provide specialized knowledge or workflows that extend agent capabilities.
  */
+import { MANAGED_SKILLS_PROVIDER_ID, managedSkillDisableId } from "../autolearn/managed-skills";
 import { defineCapability } from ".";
 import type { SourceMeta } from "./types";
 
@@ -60,7 +61,8 @@ export const skillCapability = defineCapability<Skill>({
 	displayName: "Skills",
 	description: "Specialized knowledge and workflow files that extend agent capabilities",
 	key: skill => skill.name,
-	toExtensionId: skill => `skill:${skill.name}`,
+	toExtensionId: skill =>
+		skill._source.provider === MANAGED_SKILLS_PROVIDER_ID ? managedSkillDisableId(skill.name) : `skill:${skill.name}`,
 	validate: skill => {
 		if (!skill.name) return "Missing skill name";
 		if (!skill.path) return "Missing skill path";

@@ -1755,6 +1755,8 @@ export async function buildSessionOptions(
 			"grep",
 			"todo",
 			"web_search",
+			"learn",
+			"manage_skill",
 		] satisfies BuiltinToolName[];
 		options.restrictToolNames = true;
 	} else if (parsed.tools) {

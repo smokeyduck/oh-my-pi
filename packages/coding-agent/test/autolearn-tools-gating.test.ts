@@ -5,7 +5,13 @@ import * as path from "node:path";
 import { type } from "@oh-my-pi/omptype";
 import { getManagedSkillsDir } from "@oh-my-pi/pi-coding-agent/autolearn/managed-skills";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { resetActiveSkillsForTests, type Skill, setActiveSkills } from "@oh-my-pi/pi-coding-agent/extensibility/skills";
+import "@oh-my-pi/pi-coding-agent/discovery";
+import {
+	loadSkills,
+	resetActiveSkillsForTests,
+	type Skill,
+	setActiveSkills,
+} from "@oh-my-pi/pi-coding-agent/extensibility/skills";
 import type { HindsightSessionState } from "@oh-my-pi/pi-coding-agent/hindsight/state";
 import type { MnemopiSessionState } from "@oh-my-pi/pi-coding-agent/mnemopi/state";
 import { createTools, type ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
@@ -172,6 +178,45 @@ describe("learn execute", () => {
 		expect(remembered).toEqual([lesson.memory]);
 		expect(await skillFile(skill.name).exists()).toBe(true);
 		expect(result.details).toEqual({ skill: skill.name, action: "create" });
+	});
+
+	it("keeps a skill learned in Work out of Code discovery and preserves a same-name Code skill", async () => {
+		const priorMode = process.env.WISA_RPC_HOST_MODE;
+		const priorDefaults = process.env.WISA_STUDIO_DEFAULTS;
+		try {
+			process.env.WISA_STUDIO_DEFAULTS = "1";
+			process.env.WISA_RPC_HOST_MODE = "";
+			await new LearnTool(learnSession()).execute("code", lesson);
+			const cwd = getAgentDir();
+			const code = (await loadSkills({ cwd })).skills.find(item => item.name === skill.name);
+			expect(code?.filePath).toBe(skillFile(skill.name).name);
+
+			process.env.WISA_RPC_HOST_MODE = "work";
+			expect((await loadSkills({ cwd })).skills.some(item => item.name === skill.name)).toBe(false);
+			await new LearnTool(learnSession()).execute("work", { ...lesson, skill: { ...skill, body: "# Work notes" } });
+			const work = (await loadSkills({ cwd, disabledExtensions: [`skill:${skill.name}`] })).skills.find(
+				item => item.name === skill.name,
+			);
+			expect(work?.filePath).not.toBe(code?.filePath);
+			expect(await Bun.file(work!.filePath).text()).toContain("# Work notes");
+			expect(
+				(await loadSkills({ cwd, disabledExtensions: [`work-skill:${skill.name}`] })).skills.some(
+					item => item.name === skill.name,
+				),
+			).toBe(false);
+
+			process.env.WISA_RPC_HOST_MODE = "";
+			const reopened = (await loadSkills({ cwd, disabledExtensions: [`work-skill:${skill.name}`] })).skills.find(
+				item => item.name === skill.name,
+			);
+			expect(reopened?.filePath).toBe(code?.filePath);
+			expect(await Bun.file(reopened!.filePath).text()).not.toContain("# Work notes");
+		} finally {
+			if (priorMode === undefined) delete process.env.WISA_RPC_HOST_MODE;
+			else process.env.WISA_RPC_HOST_MODE = priorMode;
+			if (priorDefaults === undefined) delete process.env.WISA_STUDIO_DEFAULTS;
+			else process.env.WISA_STUDIO_DEFAULTS = priorDefaults;
+		}
 	});
 
 	it("reports both committed writes when refreshing session skills fails", async () => {

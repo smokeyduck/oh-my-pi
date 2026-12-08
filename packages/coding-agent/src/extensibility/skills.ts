@@ -572,7 +572,6 @@ export async function loadSkills(options: LoadSkillsOptions = {}): Promise<LoadS
 		capSkill =>
 			capSkill._source.provider === MANAGED_SKILLS_PROVIDER_ID &&
 			isValidManagedSkillName(capSkill.name) &&
-			!disabledSkillNames.has(capSkill.name) &&
 			!matchesIgnorePatterns(capSkill.name) &&
 			matchesIncludePatterns(capSkill.name),
 	);

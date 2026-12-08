@@ -158,19 +158,19 @@ export const cfgCompactionMethodOrder = register({
 export const cfgCompactionThresholdPercent = register({
 	id: "compaction.thresholdPercent",
 	type: "number",
-	default: studioCompaction ? 20 : -1,
+	default: -1,
 	ui: {
 		tab: "context",
 		group: "Compaction",
 		label: "Compaction Threshold",
 		description: studioCompaction
-			? "Percent threshold for context maintenance; -2 adapts to the model's context window, -1 uses its reserve"
+			? "Auto (-1) leaves the configured reserve. Adaptive (-2) scales with the model window. Positive values are percentages."
 			: "Percent threshold for context maintenance; set to Default to use legacy reserve-based behavior",
 		options: [
 			...(studioCompaction
 				? [
-						{ value: String(ADAPTIVE_THRESHOLD_PERCENT), label: "Auto" },
-						{ value: "-1", label: "Reserve-based", description: "Window less its reserve, at most 690K tokens" },
+						{ value: "-1", label: "Auto", description: "Window less its reserve, at most 690K tokens" },
+						{ value: String(ADAPTIVE_THRESHOLD_PERCENT), label: "Adaptive" },
 					]
 				: [{ value: "default", label: "Default", description: "Window less its reserve, at most 690K tokens" }]),
 			{ value: "10", label: "10%", description: "Extremely early maintenance" },

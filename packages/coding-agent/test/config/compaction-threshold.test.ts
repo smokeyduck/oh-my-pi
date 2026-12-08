@@ -123,23 +123,40 @@ describe("compaction.modelThresholds", () => {
 		expect(resolve(createSubagentSettings(agent), deepseek)).toMatchObject({ baseWindowTokens: 120000 });
 	});
 
-	it("uses 20% as the Studio default independently of Core Auto and explicit thresholds", () => {
+	it("uses the reserve by default while honoring adaptive and explicit thresholds", () => {
 		const model = terra(1_050_000);
-		const studio = process.env.WISA_STUDIO_DEFAULTS === "1";
 		expect(describePoint(Settings.isolated(), model)).toMatchObject({
-			tokens: studio ? 210_000 : 690_000,
-			basis: studio ? "20% of window" : "fixed",
+			tokens: 690_000,
+			basis: "fixed",
 			source: "default",
 		});
 		const small = terra(200_000);
-		expect(describePoint(Settings.isolated(), small).tokens).toBe(studio ? 40_000 : 170_000);
+		expect(describePoint(Settings.isolated(), small).tokens).toBe(170_000);
 		const auto = Settings.isolated({ "compaction.thresholdPercent": ADAPTIVE_THRESHOLD_PERCENT });
 		expect(describePoint(auto, small).tokens).toBe(170_000);
 		expect(describePoint(auto, model).tokens).toBe(210_000);
-		expect(describePoint(Settings.isolated({ "compaction.thresholdPercent": -1 }), model).tokens).toBe(690_000);
-		expect(describePoint(Settings.isolated({ "compaction.thresholdPercent": 40 }), model).tokens).toBe(420_000);
+		expect(describePoint(Settings.isolated({ "compaction.thresholdPercent": 20 }), model)).toMatchObject({
+			tokens: 210_000,
+			basis: "20% of window",
+		});
 		const perModel = Settings.isolated({ "compaction.modelThresholds": { "openai/*": "35%" } });
 		expect(describePoint(perModel, model)).toMatchObject({ tokens: 367_500, source: "openai/*" });
+	});
+
+	it("inherits saved global and project percentages with the Studio browser overlay", async () => {
+		await withConfigDirs(async ({ root, agentDir, cwd }) => {
+			const overlay = path.join(root, "studio-agent.yml");
+			await Bun.write(overlay, "browser:\n  enabled: false\n");
+			const read = () => Settings.loadReadOnly({ agentDir, cwd, configFiles: [overlay] });
+			const model = terra(200_000);
+			expect(describePoint(await read(), model).tokens).toBe(170_000);
+
+			await Bun.write(path.join(agentDir, "config.yml"), "compaction:\n  thresholdPercent: 20\n");
+			expect(describePoint(await read(), model).tokens).toBe(40_000);
+
+			await Bun.write(path.join(getProjectAgentDir(cwd), "config.yml"), "compaction:\n  thresholdPercent: 40\n");
+			expect(describePoint(await read(), model).tokens).toBe(80_000);
+		});
 	});
 
 	it("scales the configured policy from a token entry instead of triggering at it", () => {

@@ -87,6 +87,30 @@ export function attachRpcTranscriptEntryIds(
 	return messages.map((message, index) => ({ ...message, entryId: entryIds[index] }));
 }
 
+/** A chronological slice ending before a persisted row, or at the live edge. */
+export function pageRpcTranscriptWindow(
+	messages: readonly AgentMessage[],
+	entryIds: readonly string[],
+	beforeEntryId?: string,
+): { messages: AgentMessage[]; olderThanEntryId?: string } {
+	if (messages.length !== entryIds.length) throw new Error("RPC transcript entry ids do not match messages");
+	const end = beforeEntryId === undefined ? messages.length : entryIds.indexOf(beforeEntryId);
+	if (end < 0) throw new RpcMessagesPageError(RPC_MESSAGES_PAGE_STALE_ERROR, "stale_cursor");
+	const page: AgentMessage[] = [];
+	let start = end;
+	let pageBytes = 2;
+	while (start > 0 && page.length < MAX_RPC_MESSAGE_PAGE_LIMIT) {
+		const row = { ...messages[start - 1], entryId: entryIds[start - 1] };
+		const bytes = Buffer.byteLength(JSON.stringify(row), "utf8") + (page.length === 0 ? 0 : 1);
+		// As with forward pages, negotiated v2 can carry a single large row intact.
+		if (page.length > 0 && pageBytes + bytes > MAX_RPC_MESSAGE_PAGE_BYTES) break;
+		page.push(row);
+		pageBytes += bytes;
+		start--;
+	}
+	return { messages: page.reverse(), ...(start > 0 ? { olderThanEntryId: entryIds[start] } : {}) };
+}
+
 function encodeCursor(snapshot: RpcMessageSnapshot, offset: number): string {
 	const payload: RpcMessageCursorPayload = { version: 1, ...snapshot, offset };
 	return Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");

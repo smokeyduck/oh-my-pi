@@ -5,6 +5,7 @@ import {
 	attachRpcMessageEntryIds,
 	attachRpcTranscriptEntryIds,
 	pageRpcMessages,
+	pageRpcTranscriptWindow,
 	type RpcMessageSnapshot,
 } from "../src/modes/rpc/rpc-messages";
 import type { SessionEntry } from "../src/session/session-entries";
@@ -120,6 +121,29 @@ describe("RPC message pagination", () => {
 
 		expect(first.messages).toEqual([messages[0]]);
 		expect(first.nextCursor).toBeDefined();
+	});
+
+	it("reads the tail first and keeps an older anchor valid across appends", () => {
+		const messages = Array.from({ length: 40 }, (_, index) => message(index));
+		const entryIds = messages.map((_, index) => `entry-${index}`);
+		const tail = pageRpcTranscriptWindow(messages, entryIds);
+		expect(tail.messages.at(-1)).toEqual({ ...messages[39], entryId: "entry-39" });
+		expect(tail.messages.length).toBeLessThan(messages.length);
+		expect(tail.olderThanEntryId).toBe(tail.messages[0]?.entryId);
+		const appended = [...messages, message(40)];
+		const appendedIds = [...entryIds, "entry-40"];
+		const restored = tail.messages.map(row => row.entryId);
+		let before = tail.olderThanEntryId;
+		while (before !== undefined) {
+			const older = pageRpcTranscriptWindow(appended, appendedIds, before);
+			expect(older.messages.length).toBeGreaterThan(0);
+			const ids = older.messages.map(row => row.entryId);
+			expect(ids).not.toContain(before);
+			restored.unshift(...ids);
+			before = older.olderThanEntryId;
+		}
+		expect(restored).toEqual(entryIds);
+		expect(() => pageRpcTranscriptWindow(messages, entryIds, "other-branch")).toThrow("RPC message cursor is stale");
 	});
 
 	it("keeps archive previews within the byte budget even when the nearest row is oversized", () => {

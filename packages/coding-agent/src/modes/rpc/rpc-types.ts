@@ -537,7 +537,7 @@ export type RpcCommand =
 	| { id?: string; type: "get_theme_colors"; name: string }
 
 	// Full display transcript (all messages, not the LLM context window)
-	| { id?: string; type: "get_transcript"; folded?: boolean }
+	| { id?: string; type: "get_transcript"; folded?: boolean; window?: { beforeEntryId?: string } }
 
 	// Voice (speech in/out). `transcribe_audio.audioBase64` carries a canonical
 	// RIFF/WAVE buffer — PCM16, mono, 16 kHz (the STT pipeline's native rate);
@@ -3626,7 +3626,7 @@ export type RpcResponse =
 			type: "response";
 			command: "get_transcript";
 			success: true;
-			data: { messages: AgentMessage[] };
+			data: { messages: AgentMessage[]; olderThanEntryId?: string };
 	  }
 
 	// Voice (speech in/out). `synthesize_speech` returns a base64 WAV buffer

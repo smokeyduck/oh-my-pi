@@ -183,6 +183,7 @@ import {
 	attachRpcMessageEntryIds,
 	attachRpcTranscriptEntryIds,
 	pageRpcMessages,
+	pageRpcTranscriptWindow,
 	RPC_MESSAGES_PAGE_BUSY_ERROR,
 	RpcMessagesPageError,
 } from "./rpc-messages";
@@ -4506,6 +4507,22 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 				const transcript = session.buildTranscriptSessionContext({
 					transcriptFromLatestCompaction: command.folded,
 				});
+				if (command.window) {
+					try {
+						return success(
+							id,
+							"get_transcript",
+							pageRpcTranscriptWindow(
+								transcript.messages,
+								transcript.messageEntryIds ?? [],
+								command.window.beforeEntryId,
+							),
+						);
+					} catch (pageError) {
+						if (!(pageError instanceof RpcMessagesPageError)) throw pageError;
+						return error(id, "get_transcript", pageError.message, pageError.code);
+					}
+				}
 				return success(id, "get_transcript", {
 					messages: attachRpcTranscriptEntryIds(transcript.messages, transcript.messageEntryIds ?? []),
 				});

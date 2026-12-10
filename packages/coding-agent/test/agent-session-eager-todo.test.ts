@@ -79,7 +79,6 @@ describe("AgentSession eager todo enforcement", () => {
 			"todo.enabled": true,
 			"todo.eager": "always",
 			"todo.reminders": false,
-			"title.refreshOnReplan": false,
 			...settingsOverride,
 		});
 		const sessionManager = SessionManager.inMemory(sharedDir.path());
@@ -251,11 +250,24 @@ describe("AgentSession eager todo enforcement", () => {
 		expect(titleModel).toHaveBeenCalledTimes(2);
 	});
 
+	it("keeps a generated title on desktop replans unless refresh is enabled", async () => {
+		await createSession({ "title.icons": "boring" });
+		await session.setSessionName("Original title", "auto");
+		const titleModel = mockTitles("New plan title");
+		const desktop = process.env.WISA_STUDIO_DEFAULTS === "1";
+
+		await replan(desktop ? undefined : "New plan title");
+		if (desktop) await replan();
+
+		expect(titleModel).toHaveBeenCalledTimes(desktop ? 0 : 1);
+		expect(session.sessionManager.getSessionName()).toBe(desktop ? "Original title" : "New plan title");
+	});
+
 	it.each([
 		["the current title is user-authored", { "title.refreshOnReplan": true }, {}, "user", false],
 		// #5910: a headless subagent has no operator-visible title (isInteractiveHost() is false under bun test).
 		["the session is a headless subagent", { "title.refreshOnReplan": true }, { agentKind: "sub" }, "auto", false],
-		["title refresh on replan is disabled", {}, {}, "auto", false],
+		["title refresh on replan is disabled", { "title.refreshOnReplan": false }, {}, "auto", false],
 		["automatic titles are disabled", { "title.refreshOnReplan": true }, {}, "auto", true],
 	] as const)("does not refresh todo-init titles when %s", async (_, settings, config, source, noTitle) => {
 		if (noTitle) Bun.env.PI_NO_TITLE = "1";

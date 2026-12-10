@@ -57,7 +57,7 @@ export const cfgTitleGenerator = register({
 export const cfgTitleRefreshOnReplan = register({
 	id: "title.refreshOnReplan",
 	type: "boolean",
-	default: true,
+	default: process.env.WISA_STUDIO_DEFAULTS !== "1",
 	ui: {
 		tab: "tasks",
 		group: "Modes",

@@ -5,6 +5,7 @@ import { isSessionTreeRef } from "../../registry/persisted-agents";
 import type { AgentSessionHandle } from "../../session/agent-session-handle";
 import type { FileEntry, SessionMessageEntry } from "../../session/session-entries";
 import { parseSessionEntries } from "../../session/session-loader";
+import { jobFrameResult, jobResultOf } from "../../session/transcript/tool-execution";
 import { type AgentProgress } from "../../task/task-details";
 import {
 	type SubagentEventPayload,
@@ -131,6 +132,27 @@ export async function readRpcSubagentTranscript(sessionFile: string, fromByte = 
 	const completeText = lastNewline >= 0 ? text.slice(0, lastNewline + 1) : "";
 	const entries = completeText.length > 0 ? parseSessionEntries(completeText) : [];
 	const nextByte = startByte + Buffer.byteLength(completeText, "utf8");
+	const messages = entries.filter(isSessionMessageEntry).map(entry => entry.message);
+	for (const entry of entries) {
+		const job = jobResultOf(entry);
+		if (!job) continue;
+		const { result } = jobFrameResult(job.result);
+		const index = messages.findIndex(
+			message => message.role === "toolResult" && message.toolCallId === job.toolCallId,
+		);
+		const previous = index < 0 ? undefined : messages[index];
+		const message = {
+			...previous,
+			role: "toolResult" as const,
+			toolCallId: job.toolCallId,
+			toolName: job.toolName,
+			...result,
+			content: result.content as Extract<SessionMessageEntry["message"], { role: "toolResult" }>["content"],
+			timestamp: Date.parse(entry.timestamp),
+		};
+		if (index < 0) messages.push(message as SessionMessageEntry["message"]);
+		else messages[index] = message as SessionMessageEntry["message"];
+	}
 
 	return {
 		sessionFile,
@@ -138,7 +160,7 @@ export async function readRpcSubagentTranscript(sessionFile: string, fromByte = 
 		nextByte,
 		reset,
 		entries,
-		messages: entries.filter(isSessionMessageEntry).map(entry => entry.message),
+		messages,
 	};
 }
 

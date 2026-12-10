@@ -4350,7 +4350,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 						return success(
 							id,
 							command.type,
-							await applyRpcProtectPaste(session, command.sessionId, command.text),
+							await applyRpcProtectPaste(session, command.sessionId, command.text, rpcUiContext),
 						);
 					} catch {
 						return error(id, command.type, "The paste could not be protected and was not inserted.");

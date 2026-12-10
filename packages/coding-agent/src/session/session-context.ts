@@ -40,6 +40,7 @@ import {
 	type SessionEntry,
 	type SessionMessageEntry,
 } from "./session-entries";
+import { jobFrameResult, jobResults } from "./transcript/tool-execution";
 
 // #4470 crash artifacts had legacy frames (no shape metadata) with 17 frames,
 // ~306k archive chars, and ~1.5M truncated chars. Current snapcompact frames
@@ -997,6 +998,20 @@ export function buildSessionContext(
 					}
 				}
 			}
+		}
+	}
+
+	// A background call's journaled result is its initial running receipt. Its final
+	// frame is display-only: never rewrite the model's history or persisted rows.
+	if (options?.transcript) {
+		const settled = jobResults(path);
+		for (let index = 0; index < messages.length; index++) {
+			const message = messages[index];
+			if (message.role !== "toolResult") continue;
+			const job = settled.get(message.toolCallId);
+			if (!job || job.toolName !== message.toolName) continue;
+			const { result } = jobFrameResult(job.result);
+			messages[index] = { ...message, ...result, content: result.content as typeof message.content };
 		}
 	}
 

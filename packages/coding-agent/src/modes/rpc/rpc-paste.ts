@@ -11,9 +11,10 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { isEexist } from "@oh-my-pi/pi-utils";
+import type { ExtensionUIContext } from "../../extensibility/extensions";
 import { resolveLocalRoot } from "../../internal-urls/local-protocol";
-import { detectPastedSecrets } from "../../secrets/detect";
-import { generateEphemeralSecretId } from "../../secrets/id";
+import { detectPastedSecrets, isUnsafeSecretName } from "../../secrets/detect";
+import { generateEphemeralSecretId, normalizeSecretId } from "../../secrets/id";
 import { cfgSecretsEnabled, isSecretsPasteEnabled } from "../../secrets/settings";
 import type { AgentSession } from "../../session/agent-session";
 
@@ -52,6 +53,7 @@ export async function applyRpcProtectPaste(
 	session: AgentSession,
 	sessionId: string,
 	text: string,
+	ui: Pick<ExtensionUIContext, "select" | "input" | "confirm" | "notify">,
 ): Promise<{ text: string }> {
 	const assertSession = () => {
 		if (session.sessionId !== sessionId) throw new Error("The paste belongs to a different session");
@@ -60,6 +62,8 @@ export async function applyRpcProtectPaste(
 	if (!isSecretsPasteEnabled(cfgSecretsEnabled.get(session.settings))) return { text };
 	const spans = detectPastedSecrets(text);
 	if (spans.length === 0) return { text };
+	const store = await session.userSecretStore.catch(() => undefined);
+	assertSession();
 	const activeIds = new Set(session.obfuscator?.getNamedSecrets().map(secret => secret.id));
 	const replacements = new Map<string, string>();
 	const parts: string[] = [];
@@ -67,13 +71,62 @@ export async function applyRpcProtectPaste(
 	for (const span of spans) {
 		let placeholder = replacements.get(span.value);
 		if (placeholder === undefined) {
-			const active = session.obfuscator?.findNamedSecretIdByValue(span.value);
-			if (active) placeholder = session.obfuscator?.placeholderForNamedSecret(active);
-			if (placeholder === undefined) {
-				const id = generateEphemeralSecretId(activeIds);
-				({ placeholder } = await session.registerNamedSecret(id, span.value, { ephemeral: true }));
+			const active = session.obfuscator?.findNamedSecretIdByValue(span.value) ?? store?.findIdByValue(span.value);
+			if (active) {
+				placeholder = session.obfuscator?.placeholderForNamedSecret(active);
+				if (placeholder === undefined) {
+					({ placeholder } = await session.registerNamedSecret(active, span.value));
+					assertSession();
+				}
+			} else {
+				const choice = await ui.select(`Secret detected (${span.label}, ${span.value.length} chars)`, [
+					{
+						label: "Protect for this session",
+						description: "Hide it from the model until this session ends. Esc also chooses this.",
+					},
+					{ label: "Save as named secret", description: "Store it as @s:<name> for later sessions too" },
+					{ label: "Not a secret", description: "Paste it as ordinary text the model can read" },
+				]);
 				assertSession();
-				activeIds.add(id);
+				if (choice === "Not a secret") {
+					placeholder = span.value;
+				} else {
+					const name =
+						choice === "Save as named secret"
+							? await ui.input("Name to save for @s:<name>, or Esc / blank for session-only", span.suggestedName)
+							: undefined;
+					assertSession();
+					let id = name?.trim() ? normalizeSecretId(name) : undefined;
+					if (name?.trim() && (!id || isUnsafeSecretName(name, span.value))) {
+						ui.notify("Invalid or unsafe secret name — using a session-only secret", "warning");
+						id = undefined;
+					}
+					if (id && !store) {
+						ui.notify("Saved secret storage is unavailable — using a session-only secret", "warning");
+						id = undefined;
+					}
+					if (id && store?.has(id) && store.get(id) !== span.value) {
+						const overwrite = await ui.confirm(
+							"Overwrite secret?",
+							`Secret "@s:${id}" already exists. Replace its stored value?`,
+						);
+						assertSession();
+						if (!overwrite) id = undefined;
+					}
+					if (id && store) {
+						store.set(id, span.value);
+						({ placeholder } = await session.registerNamedSecret(id, span.value));
+					} else {
+						id = generateEphemeralSecretId(activeIds);
+						while (store?.has(id)) {
+							activeIds.add(id);
+							id = generateEphemeralSecretId(activeIds);
+						}
+						({ placeholder } = await session.registerNamedSecret(id, span.value, { ephemeral: true }));
+					}
+					assertSession();
+					activeIds.add(id);
+				}
 			}
 			replacements.set(span.value, placeholder);
 		}

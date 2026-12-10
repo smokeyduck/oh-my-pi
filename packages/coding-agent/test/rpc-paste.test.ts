@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
+import type { ExtensionUIContext } from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
 import {
 	applyRpcProtectPaste,
 	applyRpcWriteLocalPaste,
@@ -19,6 +20,7 @@ import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-sessi
  */
 
 let artifactsDir: string;
+const secretScopes: SessionSecrets[] = [];
 
 function stubSession(): AgentSession {
 	return {
@@ -34,6 +36,11 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+	for (const secrets of secretScopes.splice(0)) {
+		await secrets.store;
+		secrets.dispose();
+	}
+	await Promise.resolve();
 	await fs.rm(artifactsDir, { recursive: true, force: true });
 });
 
@@ -80,6 +87,7 @@ describe("applyRpcProtectPaste", () => {
 	function sessionWithSecrets(mode: "auto" | "off") {
 		const settings = Settings.isolated({ "secrets.enabled": mode });
 		const secrets = new SessionSecrets(settings, artifactsDir, () => artifactsDir, artifactsDir);
+		secretScopes.push(secrets);
 		const session = {
 			settings,
 			sessionId: "test-session",
@@ -97,9 +105,84 @@ describe("applyRpcProtectPaste", () => {
 	const value = "Qxz7vp31Ct0Ur1gdHzFj24";
 	const clipboard = `TEST_API_TOKEN=${value}\nTEST_SECRET=${value}\nclient=studio`;
 
+	function pasteUi(choice?: string, name?: string) {
+		return {
+			select: vi.fn(async () => choice),
+			input: vi.fn(async () => name),
+			confirm: vi.fn(async () => false),
+			notify: vi.fn(),
+		} satisfies Pick<ExtensionUIContext, "select" | "input" | "confirm" | "notify">;
+	}
+
+	it("protects on Esc and asks only once for duplicate values without exposing the value in the dialog", async () => {
+		const { session, secrets } = sessionWithSecrets("auto");
+		const ui = pasteUi();
+		const { text } = await applyRpcProtectPaste(session, session.sessionId, clipboard, ui);
+		expect(text).not.toContain(value);
+		expect(secrets.obfuscator?.deobfuscate(text)).toBe(clipboard);
+		expect(ui.select).toHaveBeenCalledTimes(1);
+		expect(JSON.stringify(ui.select.mock.calls)).not.toContain(value);
+		expect((await secrets.store).listMeta()).toEqual([]);
+	});
+
+	it("pastes a declined detection literally without registering it or disabling later protection", async () => {
+		const { session, secrets } = sessionWithSecrets("auto");
+		const ui = pasteUi("Not a secret");
+		expect(await applyRpcProtectPaste(session, session.sessionId, clipboard, ui)).toEqual({ text: clipboard });
+		expect(ui.select).toHaveBeenCalledTimes(1);
+		expect(secrets.obfuscator?.getNamedSecrets() ?? []).toEqual([]);
+		const protectedPaste = await applyRpcProtectPaste(session, session.sessionId, clipboard, pasteUi());
+		expect(protectedPaste.text).not.toContain(value);
+	});
+
+	it("saves a named secret and reuses it on the next paste without prompting", async () => {
+		const { session, secrets } = sessionWithSecrets("auto");
+		const saved = await applyRpcProtectPaste(
+			session,
+			session.sessionId,
+			clipboard,
+			pasteUi("Save as named secret", "test-key"),
+		);
+		expect((await secrets.store).get("test-key")).toBe(value);
+		expect(secrets.obfuscator?.deobfuscate(saved.text)).toBe(clipboard);
+		const ui = pasteUi("Not a secret");
+		expect(await applyRpcProtectPaste(session, session.sessionId, clipboard, ui)).toEqual(saved);
+		expect(ui.select).not.toHaveBeenCalled();
+	});
+
+	it("protects only for the session when naming is cancelled or overwrite is refused", async () => {
+		const { session, secrets } = sessionWithSecrets("auto");
+		const store = await secrets.store;
+		store.set("occupied", "original-value");
+		const ui = pasteUi("Save as named secret", "occupied");
+		const result = await applyRpcProtectPaste(session, session.sessionId, clipboard, ui);
+		expect(ui.confirm).toHaveBeenCalledTimes(1);
+		expect(store.get("occupied")).toBe("original-value");
+		expect(result.text).not.toContain(value);
+		const other = sessionWithSecrets("auto");
+		const cancelled = await applyRpcProtectPaste(
+			other.session,
+			other.session.sessionId,
+			clipboard,
+			pasteUi("Save as named secret"),
+		);
+		expect(cancelled.text).not.toContain(value);
+	});
+
+	it("rejects a session switch while the choice is pending without registering the clipboard", async () => {
+		const { session, secrets } = sessionWithSecrets("auto");
+		const ui = pasteUi();
+		ui.select.mockImplementation(async () => {
+			session.sessionId = "replacement-session";
+			return undefined;
+		});
+		await expect(applyRpcProtectPaste(session, "test-session", clipboard, ui)).rejects.toThrow("different session");
+		expect(secrets.obfuscator?.getNamedSecrets() ?? []).toEqual([]);
+	});
+
 	it("replaces duplicate values with the same session-only reference without changing surrounding text", async () => {
 		const { session, secrets } = sessionWithSecrets("auto");
-		const { text } = await applyRpcProtectPaste(session, session.sessionId, clipboard);
+		const { text } = await applyRpcProtectPaste(session, session.sessionId, clipboard, pasteUi());
 		const match = /^TEST_API_TOKEN=(\$\$SECRET1_\w+(?::[ULCM])?\$\$)\nTEST_SECRET=\1\nclient=studio$/.exec(text);
 		expect(match).not.toBeNull();
 		expect(text).not.toContain(value);
@@ -111,34 +194,33 @@ describe("applyRpcProtectPaste", () => {
 	it("keeps ordinary file names verbatim and respects explicit opt-out", async () => {
 		const { session } = sessionWithSecrets("auto");
 		const ordinary = "project-model-catalog.test.ts";
-		expect(await applyRpcProtectPaste(session, session.sessionId, ordinary)).toEqual({ text: ordinary });
+		expect(await applyRpcProtectPaste(session, session.sessionId, ordinary, pasteUi())).toEqual({ text: ordinary });
 		const disabled = sessionWithSecrets("off").session;
-		expect(await applyRpcProtectPaste(disabled, disabled.sessionId, clipboard)).toEqual({ text: clipboard });
+		expect(await applyRpcProtectPaste(disabled, disabled.sessionId, clipboard, pasteUi())).toEqual({
+			text: clipboard,
+		});
 	});
 
 	it("refuses a paste captured for a replaced session", async () => {
 		const { session, secrets } = sessionWithSecrets("auto");
-		await expect(applyRpcProtectPaste(session, "previous-session", clipboard)).rejects.toThrow("different session");
+		await expect(applyRpcProtectPaste(session, "previous-session", clipboard, pasteUi())).rejects.toThrow(
+			"different session",
+		);
 		expect(secrets.obfuscator).toBeUndefined();
 	});
 
 	it("returns only saved IDs and this session's temporary IDs for secret completion", async () => {
 		const { session, secrets } = sessionWithSecrets("auto");
 		const other = sessionWithSecrets("auto");
-		try {
-			const store = await secrets.store;
-			store.set("saved-key", "not-present-in-the-rpc-result");
-			await secrets.register("local-key", value, { ephemeral: true });
-			await other.secrets.register("other-session-key", "temporary-other-value", { ephemeral: true });
-			expect(await getRpcSecretMentions(session, session.sessionId)).toEqual({ ids: ["local-key", "saved-key"] });
-			store.delete("saved-key");
-			expect(await getRpcSecretMentions(session, session.sessionId)).toEqual({ ids: ["local-key"] });
-			await expect(getRpcSecretMentions(session, "replaced-session")).rejects.toThrow("different session");
-			const disabled = sessionWithSecrets("off");
-			expect(await getRpcSecretMentions(disabled.session, disabled.session.sessionId)).toEqual({ ids: [] });
-		} finally {
-			secrets.dispose();
-			other.secrets.dispose();
-		}
+		const store = await secrets.store;
+		store.set("saved-key", "not-present-in-the-rpc-result");
+		await secrets.register("local-key", value, { ephemeral: true });
+		await other.secrets.register("other-session-key", "temporary-other-value", { ephemeral: true });
+		expect(await getRpcSecretMentions(session, session.sessionId)).toEqual({ ids: ["local-key", "saved-key"] });
+		store.delete("saved-key");
+		expect(await getRpcSecretMentions(session, session.sessionId)).toEqual({ ids: ["local-key"] });
+		await expect(getRpcSecretMentions(session, "replaced-session")).rejects.toThrow("different session");
+		const disabled = sessionWithSecrets("off");
+		expect(await getRpcSecretMentions(disabled.session, disabled.session.sessionId)).toEqual({ ids: [] });
 	});
 });

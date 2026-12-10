@@ -24,6 +24,7 @@
 - Stop inferring image input for custom OpenAI-compatible routes from fuzzy model ID matches on other providers. Explicit input settings and provider-reported modalities still take precedence.
 - Providers shut down by policy stay visible to desktop hosts while a stored credential can be removed. Their sign-in actions report the shutdown reason instead of treating them as unknown.
 - Hashline block edits in C# and other on-demand languages work on the first edit, including streamed previews.
+- Preserve the full active transcript when its file is deleted before the append writer opens; the next save restores the session header and all prior entries instead of creating an append-only fragment.
 
 ### Breaking Changes
 

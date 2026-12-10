@@ -2,6 +2,7 @@ import * as path from "node:path";
 import { toError } from "@oh-my-pi/pi-utils";
 import {
 	directChildKeyName,
+	SessionFileMissingError,
 	SessionWriteConflictError,
 	type SessionStorage,
 	type SessionStorageStat,
@@ -467,7 +468,11 @@ export class IndexedSessionStorage implements SessionStorage {
 		if (removeError) throw removeError;
 	}
 
-	openWriter(path: string, options?: { flags?: "a" | "w"; onError?: (err: Error) => void }): SessionStorageWriter {
+	openWriter(
+		path: string,
+		options?: { flags?: "a" | "w"; create?: boolean; onError?: (err: Error) => void },
+	): SessionStorageWriter {
+		if (options?.create === false && !this.existsSync(path)) throw new SessionFileMissingError(path);
 		const writer = new IndexedSessionStorageWriter(this, path, options);
 		this.#writers.add(writer);
 		return writer;

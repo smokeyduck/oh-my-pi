@@ -88,6 +88,28 @@ describe("SessionManager with an isolated agent dir", () => {
 		else process.env.TMUX_PANE = originalTmuxPane;
 	});
 
+	it.each([false, true])("restores the full deleted transcript with an open writer: %s", async opened => {
+		const session = SessionManager.create(tempDir, tempDir);
+		try {
+			session.appendMessage({ role: "user", content: "original prompt", timestamp: 1 });
+			session.appendMessage(makeAssistantMessage());
+			if (opened) session.appendMessage({ role: "user", content: "writer opened", timestamp: 2 });
+			await session.flush();
+			const file = session.getSessionFile()!;
+			const before = await loadEntriesFromFile(file);
+			fs.unlinkSync(file);
+			session.appendMessage({ role: "user", content: "after deletion", timestamp: 3 });
+			session.appendMessage(makeAssistantMessage());
+			await session.flush();
+			const after = await loadEntriesFromFile(file);
+			for (const entry of before) expect(after).toContainEqual(entry);
+			expect(after.filter(entry => entry.type === "message")).toHaveLength(opened ? 5 : 4);
+			expect(after.at(-2)).toMatchObject({ type: "message", message: { content: "after deletion" } });
+		} finally {
+			await session.close();
+		}
+	});
+
 	it("stores temp-root cwd sessions under a -tmp- dir, migrating the legacy absolute dir", () => {
 		const cwd = path.join(tempDir, "cwd");
 		fs.mkdirSync(cwd);

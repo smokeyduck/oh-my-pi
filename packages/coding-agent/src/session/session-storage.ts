@@ -281,7 +281,10 @@ export interface SessionStorage {
 	 * cross-process conditional-delete primitive must skip opportunistic GC.
 	 */
 	deleteSessionWithArtifactsIf?(sessionPath: string, shouldDelete: (content: string) => boolean): Promise<boolean>;
-	openWriter(path: string, options?: { flags?: "a" | "w"; onError?: (err: Error) => void }): SessionStorageWriter;
+	openWriter(
+		path: string,
+		options?: { flags?: "a" | "w"; create?: boolean; onError?: (err: Error) => void },
+	): SessionStorageWriter;
 	/**
 	 * Wait for every backing write scheduled by this storage to become durably
 	 * visible. Sync backends (file, memory) return immediately because their
@@ -352,6 +355,7 @@ class FileSessionStorageWriter implements SessionStorageWriter {
 		fpath: string,
 		options?: {
 			flags?: "a" | "w";
+			create?: boolean;
 			onError?: (err: Error) => void;
 			publishLock?: (append: () => void, landed: () => boolean) => void;
 		},
@@ -362,16 +366,23 @@ class FileSessionStorageWriter implements SessionStorageWriter {
 		const flags = options?.flags ?? "a";
 		// Ensure parent directory exists
 		const dir = path.dirname(fpath);
-		if (!fs.existsSync(dir)) {
+		if (options?.create !== false && !fs.existsSync(dir)) {
 			fs.mkdirSync(dir, { recursive: true });
 		}
 		const dirStat = fs.statSync(dir, { bigint: true });
 		this.#dirIdentity = { ino: dirStat.ino, dev: dirStat.dev, birthtimeNs: dirStat.birthtimeNs };
 		// Open file once, keep fd for lifetime
-		this.#fd = fs.openSync(
-			fpath,
-			SESSION_WRITE_FLAGS | (flags === "w" ? fs.constants.O_TRUNC : fs.constants.O_APPEND),
-		);
+		try {
+			this.#fd = fs.openSync(
+				fpath,
+				fs.constants.O_WRONLY |
+					(options?.create === false ? 0 : fs.constants.O_CREAT) |
+					(flags === "w" ? fs.constants.O_TRUNC : fs.constants.O_APPEND),
+			);
+		} catch (err) {
+			if (options?.create === false && isEnoent(err)) throw new SessionFileMissingError(fpath);
+			throw err;
+		}
 		// Register for cleanup if abandoned without close()
 		writerRegistry.register(this, this.#fd, this);
 	}
@@ -1456,7 +1467,10 @@ export class FileSessionStorage implements SessionStorage {
 		return Promise.resolve();
 	}
 
-	openWriter(fpath: string, options?: { flags?: "a" | "w"; onError?: (err: Error) => void }): SessionStorageWriter {
+	openWriter(
+		fpath: string,
+		options?: { flags?: "a" | "w"; create?: boolean; onError?: (err: Error) => void },
+	): SessionStorageWriter {
 		const lockPath = this.#publishLockPath(fpath);
 		const gatePath = this.#osGatePath(lockPath);
 		return new FileSessionStorageWriter(fpath, {
@@ -1999,7 +2013,11 @@ export class MemorySessionStorage implements SessionStorage {
 		return Promise.resolve();
 	}
 
-	openWriter(path: string, options?: { flags?: "a" | "w"; onError?: (err: Error) => void }): SessionStorageWriter {
+	openWriter(
+		path: string,
+		options?: { flags?: "a" | "w"; create?: boolean; onError?: (err: Error) => void },
+	): SessionStorageWriter {
+		if (options?.create === false && !this.existsSync(path)) throw new SessionFileMissingError(path);
 		return new MemorySessionStorageWriter(this, path, options);
 	}
 }

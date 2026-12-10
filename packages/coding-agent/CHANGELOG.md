@@ -25,6 +25,7 @@
 - Providers shut down by policy stay visible to desktop hosts while a stored credential can be removed. Their sign-in actions report the shutdown reason instead of treating them as unknown.
 - Hashline block edits in C# and other on-demand languages work on the first edit, including streamed previews.
 - Preserve the full active transcript when its file is deleted before the append writer opens; the next save restores the session header and all prior entries instead of creating an append-only fragment.
+- Remove indexed session artifacts on Windows even when their stored paths use backslashes, while retaining the original SQL/Redis storage keys.
 
 ### Breaking Changes
 

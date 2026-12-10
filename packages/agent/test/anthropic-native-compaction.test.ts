@@ -247,7 +247,7 @@ describe("compact() Anthropic native lane", () => {
 	});
 
 	test("recovers a rejected Anthropic compaction image and retains the signed summary", async () => {
-		const model = makeAnthropicModel({ input: ["text", "image"] });
+		const model = makeModel({ input: ["text", "image"] });
 		const preparation = makePreparation({
 			messagesToSummarize: [
 				{
@@ -258,7 +258,7 @@ describe("compact() Anthropic native lane", () => {
 			],
 		});
 		const original = structuredClone(preparation.messagesToSummarize);
-		const { calls, completeImpl } = recordingCompleteImpl(ctx =>
+		const { calls, completeImpl } = lane(model, ctx =>
 			JSON.stringify(ctx).includes("old-image")
 				? assistantMessage(model, {
 						stopReason: "error",
@@ -636,6 +636,8 @@ describe("compact() Anthropic native lane", () => {
 		expect(cause).toBeInstanceOf(AIError.ProviderHttpError);
 		expect((cause as AIError.ProviderHttpError).status).toBe(401);
 		expect(AIError.is(AIError.classify(cause), AIError.Flag.AuthFailed)).toBe(true);
+		// The Anthropic Messages provider loop owns transport retries; callers must not replay on top of it.
+		expect((failure as NativeCompactionError).transportRetried).toBe(true);
 	});
 
 	test("honors the caller's oneshot retry opt-out: one full-context attempt, then the native failure", async () => {

@@ -23,7 +23,6 @@ test("rpc-ui scopes mounted MCP tools across startup and mutations and reports o
 		Bun.write(
 			path.join(agent, "config.yml"),
 			Bun.YAML.stringify({
-				enabledModels: ["__no_model__"],
 				mcp: { allowedServers: ["alpha", "elsewhere"], shared: false, startupTimeoutMs: 0 },
 				lsp,
 			}),
@@ -47,11 +46,24 @@ test("rpc-ui scopes mounted MCP tools across startup and mutations and reports o
 		),
 	]);
 	const child = Bun.spawn(
-		[process.execPath, cli, "--mode", "rpc-ui", "--no-session", "--no-extensions", "--no-skills"],
+		[
+			process.execPath,
+			cli,
+			"--mode",
+			"rpc-ui",
+			"--no-session",
+			"--no-extensions",
+			"--no-skills",
+		],
 		{
 			cwd,
 			env: {
 				PATH: Bun.env.PATH,
+				SystemRoot: Bun.env.SystemRoot,
+				// A fresh HOME otherwise makes Bun write the entire SDK transpiler cache before RPC is ready.
+				BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+				TEMP: temp.path(),
+				TMP: temp.path(),
 				HOME: temp.path(),
 				USERPROFILE: temp.path(),
 				PI_CODING_AGENT_DIR: agent,

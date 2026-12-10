@@ -1,6 +1,6 @@
 import { deserialize, serialize } from "bun:jsc";
 import * as path from "node:path";
-import type { ApiKeyResolver, FetchImpl, ResolvedApiKey, UsageProvider } from "@oh-my-pi/pi-ai";
+import type { ApiKeyResolver, CredentialSource, FetchImpl, ResolvedApiKey, UsageProvider } from "@oh-my-pi/pi-ai";
 import { type AuthApiKeyOptions, type AuthPeekOptions, oauthAccountKey } from "@oh-my-pi/pi-ai/auth-storage";
 import { registerCustomApi, unregisterCustomApis } from "@oh-my-pi/pi-ai/api-registry";
 import { getProviderHooks, type ProviderHooks, setProviderHooks } from "@oh-my-pi/pi-ai/provider-hooks";
@@ -35,6 +35,7 @@ import {
 	hasRuntimeProviderRules,
 	setRuntimeProviderRule,
 } from "@oh-my-pi/pi-catalog/compat/cascade";
+import { setFallbackProviderImageBudget } from "@oh-my-pi/snapcompact";
 import { collapseBuiltVariants, reviewedCollapseTable } from "@oh-my-pi/pi-catalog/compat/collapse";
 import { readEndpointTypeDetection, writeEndpointTypeDetection } from "@oh-my-pi/pi-catalog/compat/endpoint-detection";
 import {
@@ -100,7 +101,7 @@ import { END_SLICE, runSlicedWork } from "../utils/sliced-work";
 import type { SearchParams } from "../web/search/providers/base";
 import type { SearchResponse } from "../web/search/types";
 import { type ApiKeyResolverModel, type ApiKeyResolverOptions, createApiKeyResolver } from "./api-key-resolver";
-import type { ConfigError, ConfigFile, LoadResult } from "./config-file";
+import { ConfigError, type ConfigFile, type LoadResult } from "./config-file";
 import {
 	buildCustomModelOverlay,
 	type CustomModelDefinitionLike,
@@ -180,6 +181,8 @@ import {
 	getUnknownCompatKeys,
 	ModelsConfigFile,
 	type ProviderValidationModel,
+	SKIPPED_MODELS_CONFIG_ENTRIES_STAGE,
+	skippedModelsConfigEntries,
 	validateProviderConfiguration,
 } from "./models-config";
 import { probeEndpointType } from "./endpoint-type-probe";
@@ -687,6 +690,11 @@ export class ModelRegistry {
 	#lastOnlineRefreshAt?: number;
 	#discoveryRetry?: Promise<void>;
 	#lastDiscoveryRetryAt = Number.NEGATIVE_INFINITY;
+	/** Account-coverage discovery passes in flight, by provider; see {@link #checkDiscoveryAccountCoverage}. */
+	readonly #accountCoveragePasses = new Map<string, Promise<void>>();
+	/** Account keys a coverage pass fetched that discovery still does not tag (denied, or listing nothing), by provider. */
+	readonly #undiscoverableAccounts = new Map<string, Set<string>>();
+	#accountCoverageCheckQueued = false;
 	/** Whether the first background discovery has settled; latches once so a late-armed waiter still resolves. */
 	#initialRefreshSettled = false;
 	/** Waiter armed before the initial background refresh starts (CLI kicks it off after the session is built, #10048). */
@@ -992,7 +1000,12 @@ export class ModelRegistry {
 		this.#modelsConfigFile = ModelsConfigFile.relocate(modelsPath ?? path.join(getAgentDir(), "models.yml"));
 		this.#cacheDbPath =
 			options?.cacheDbPath ?? (modelsPath ? path.join(path.dirname(modelsPath), "models.db") : undefined);
-		if (!this.#owner) this.authStorage.keys.setResolver(resolveConfigValue);
+		if (!this.#owner) {
+			this.authStorage.keys.setResolver(resolveConfigValue);
+			// Logins join the pool after discovery ran: a new `/login`, or the logins an
+			// extension's credential source lends, which list seconds after startup discovery.
+			this.authStorage.credentials.onGeneration(() => this.#queueAccountCoverageCheck());
+		}
 		// Load config and cache-backed layers synchronously in the constructor.
 		this.#loadModels();
 		if (!hasRuntimeProviderRules()) {
@@ -2694,7 +2707,11 @@ export class ModelRegistry {
 				startup.observed.set(providerId, `${cacheProviderId}:${member}:${hasKey}`);
 			}
 			const sharedCatalogProvider = MODELS_DEV_CATALOG_PROVIDER_ID_LOOKUP[providerId] === true;
-			const additiveSharedCatalogProvider = ADDITIVE_MODELS_DEV_CATALOG_PROVIDER_ID_LOOKUP[providerId] === true;
+			// A pi-native provider's cache holds its gateway's authoritative roster
+			// (`piNativeModelManagerOptions`), never an additive models.dev layer.
+			const piNativeGateway = this.#piNativeGateway(providerId) !== undefined;
+			const additiveSharedCatalogProvider =
+				!piNativeGateway && ADDITIVE_MODELS_DEV_CATALOG_PROVIDER_ID_LOOKUP[providerId] === true;
 			// An enabled, authenticated special provider runs its own discovery after startup.
 			const specialDiscovery =
 				SPECIAL_MODEL_MANAGER_PROVIDER_ID_LOOKUP[providerId] === true &&
@@ -2732,15 +2749,16 @@ export class ModelRegistry {
 			const unrestorableHeaderIds = new Set(cache.unrestorableHeaderModelIds);
 			const bundledModels =
 				omittedHeaderIds.size > 0 || sharedCatalogProvider ? getBundledModelSlice(providerId) : undefined;
-			// Every shared-catalog manager layers the catalog additively
-			// (`#collectBuiltInModelManagerOptions`), authoritative or not.
-			// Only compute the bundled fingerprint for shared-catalog providers (not
-			// header-only restoration, which never reads it).
+			// Mirror the writer's cache policy: a direct shared-catalog manager
+			// layers the catalog additively (`#collectBuiltInModelManagerOptions`),
+			// authoritative or not; a pi-native gateway manager is authoritative
+			// without a models.dev layer. Only compute the bundled fingerprint for
+			// shared-catalog providers (not header-only restoration, which never reads it).
 			const bundledFingerprint =
 				sharedCatalogProvider && bundledModels
 					? fingerprintStaticModels(bundledModels, {
 							authoritative: !additiveSharedCatalogProvider,
-							additive: true,
+							additive: !piNativeGateway,
 						})
 					: undefined;
 			// A matching cache may contain provider-endpoint overrides. Strip
@@ -3108,6 +3126,7 @@ export class ModelRegistry {
 			};
 		} else if (status === "not-found") {
 			setConfiguredProviderIcons(this.#modelsConfigFile.path(), {});
+			setFallbackProviderImageBudget(undefined);
 			return {
 				models: [],
 				overrides: new Map(),
@@ -3132,6 +3151,7 @@ export class ModelRegistry {
 		const keylessProviders = new Set<string>();
 		const discoverableProviders: DiscoveryProviderConfig[] = [];
 		setConfiguredProviderIcons(this.#modelsConfigFile.path(), value.providerIcons ?? {});
+		setFallbackProviderImageBudget(value.fallbackImageCountBudget);
 		const providerEntries = Object.entries(value.providers ?? {});
 		const configuredProviders = new Set(Object.keys(value.providers ?? {}));
 		for (const [providerName, providerConfig] of providerEntries) {
@@ -3249,6 +3269,15 @@ export class ModelRegistry {
 			if (commandConfigs.size > 0) this.#commandConfigsByProvider.set(providerName, commandConfigs);
 		}
 
+		// Skipped entries stay an error, so it reaches the user where a rejected file's does;
+		// the entries that passed still load.
+		const skipped = skippedModelsConfigEntries(value);
+		let skippedError: ConfigError | undefined;
+		if (skipped.length > 0) {
+			const err = new Error(skipped.join("\n"));
+			const stage = SKIPPED_MODELS_CONFIG_ENTRIES_STAGE;
+			skippedError = new ConfigError(this.#modelsConfigFile.id, undefined, { err, stage });
+		}
 		return {
 			models: this.#parseModels(value),
 			overrides,
@@ -3256,6 +3285,7 @@ export class ModelRegistry {
 			keylessProviders,
 			discoverableProviders,
 			configuredProviders,
+			error: skippedError,
 			found: true,
 		};
 	}
@@ -3271,7 +3301,82 @@ export class ModelRegistry {
 		} finally {
 			// Mirrors follow every discovery-layer change the pass made, including failure states.
 			this.#scheduleMirrorFlush();
+			// A pass may land a roster that misses accounts the pool already holds.
+			this.#queueAccountCoverageCheck();
 		}
+	}
+
+	#queueAccountCoverageCheck(): void {
+		if (this.#accountCoverageCheckQueued) return;
+		this.#accountCoverageCheckQueued = true;
+		queueMicrotask(() => {
+			this.#accountCoverageCheckQueued = false;
+			this.#checkDiscoveryAccountCoverage();
+		});
+	}
+
+	/**
+	 * Re-discover each account-scoped provider (Codex, Kiro) whose OAuth pool
+	 * holds accounts its landed roster does not tag. Their discovery lists every
+	 * account's own catalog into `Model.accountAccess`, and credential selection
+	 * prefers the tagged accounts for a model and judges service tiers
+	 * (Ultrafast) by their tags, so an untagged account only serves once every
+	 * tagged one is blocked. Each account is fetched once per process: one that
+	 * discovery still does not tag afterwards (denied, listing nothing) stays
+	 * untagged until the next regular refresh.
+	 */
+	#checkDiscoveryAccountCoverage(): void {
+		const accountsByProvider = new Map<string, Set<string>>();
+		for (const { provider, credential } of this.authStorage.credentials.list()) {
+			const key = credential.type === "oauth" ? oauthAccountKey(credential) : undefined;
+			if (key === undefined) continue;
+			const accounts = accountsByProvider.get(provider);
+			if (accounts) accounts.add(key);
+			else accountsByProvider.set(provider, new Set([key]));
+		}
+		for (const [provider, accounts] of accountsByProvider) {
+			if (this.#accountCoveragePasses.has(provider)) continue;
+			// Only a landed discovery tags this machine's accounts; bundled rows carry none of them.
+			const source = this.#providerDiscoveryStates.get(provider)?.source;
+			if (source !== "provider" && source !== "cache") continue;
+			const undiscoverable = this.#undiscoverableAccounts.get(provider);
+			const missing = this.#untaggedAccounts(provider, accounts).filter(key => !undiscoverable?.has(key));
+			if (missing.length === 0) continue;
+			const pass = (async () => {
+				// A refresh still fetching without these accounts would land after this pass and untag them again.
+				await this.awaitBackgroundRefresh();
+				if (this.#untaggedAccounts(provider, missing).length === 0) return;
+				await this.refreshDiscoverableProviders([provider], "online");
+			})()
+				.catch(error => {
+					logger.warn("Discovery for newly pooled accounts failed", { provider, error: String(error) });
+				})
+				.finally(() => {
+					const untagged = this.#untaggedAccounts(provider, missing);
+					if (untagged.length > 0) {
+						const skipped = this.#undiscoverableAccounts.get(provider) ?? new Set<string>();
+						for (const key of untagged) skipped.add(key);
+						this.#undiscoverableAccounts.set(provider, skipped);
+					}
+					this.#accountCoveragePasses.delete(provider);
+					// Accounts pooled while this pass ran were skipped above.
+					this.#queueAccountCoverageCheck();
+				});
+			this.#accountCoveragePasses.set(provider, pass);
+		}
+	}
+
+	/**
+	 * The `accounts` no model of `provider` tags in `accountAccess`; none when no
+	 * model carries tags, as discovery for that provider is not account-scoped.
+	 */
+	#untaggedAccounts(provider: string, accounts: Iterable<string>): string[] {
+		const tagged = new Set<string>();
+		for (const model of this.getProviderModels(provider)) {
+			for (const key in model.accountAccess) tagged.add(key);
+		}
+		if (tagged.size === 0) return [];
+		return Array.from(accounts).filter(key => !tagged.has(key));
 	}
 
 	async #runRuntimeDiscoveries(
@@ -5719,6 +5824,7 @@ export class ModelRegistry {
 		if (this.#owner) return;
 		this.authStorage.keys.removeConfig(providerName);
 		this.authStorage.usage.removeProvider(providerName);
+		this.authStorage.credentials.removeSource(providerName);
 	}
 
 	/**
@@ -5898,6 +6004,10 @@ export class ModelRegistry {
 		// the owning extension is unregistered or replaced.
 		if (config.usage && !this.#owner) {
 			this.authStorage.usage.setProvider(providerName, config.usage, config.apiKey);
+		}
+		// Lent logins live in the owner's AuthStorage, which mirrors resolve keys through.
+		if (config.credentials && !this.#owner) {
+			this.authStorage.credentials.setSource(providerName, config.credentials);
 		}
 		const previousGateway = config.models?.length ? this.#piNativeGateway(providerName) : undefined;
 		if (config.apiKey) {
@@ -6359,6 +6469,8 @@ export interface ProviderConfigInput {
 	transport?: Model<Api>["transport"];
 	/** Optional normalized usage fetcher; takes precedence over built-in usage providers. */
 	usage?: UsageProvider;
+	/** Lends this provider's pool OAuth logins kept fresh elsewhere, beside the stored ones ({@link CredentialSource}). */
+	credentials?: CredentialSource;
 	/** Streams every request to this provider's models in place of their api's adapter ({@link ProviderHooks.stream}). */
 	stream?(model: Model<Api>, context: Context, options: StreamOptions): AssistantMessageEventStream;
 	/** Generates images with this provider's image models ({@link ProviderHooks.generateImage}). */

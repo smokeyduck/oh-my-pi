@@ -77,6 +77,11 @@ export default function(pi) {
 function childEnv(temp: TempDir): Record<string, string | undefined> {
 	return {
 		PATH: Bun.env.PATH,
+		SystemRoot: Bun.env.SystemRoot,
+		// Each isolated HOME must not rebuild Bun's on-disk SDK transpiler cache.
+		BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+		TEMP: temp.path(),
+		TMP: temp.path(),
 		HOME: temp.join("home"),
 		PI_CODING_AGENT_DIR: temp.join("agent"),
 		XDG_CONFIG_HOME: temp.join("config"),
@@ -446,7 +451,7 @@ describe("RPC extension UI over a live process", () => {
 	}, 15_000);
 
 	it("keeps extension dialogs headless while tool selections round-trip", async () => {
-		await using temp = await TempDir.create("@rpc-headless-tool-ui-");
+		await using temp = await TempDir.create("rpc-headless-tool-ui-");
 		const child = await spawnRuntime(
 			temp,
 			`pi => {
@@ -517,7 +522,7 @@ describe("RPC extension UI over a live process", () => {
 		);
 
 	it("answers a dialog session_start awaits, running commands sent meanwhile only after startup, in order", async () => {
-		await using temp = await TempDir.create("@rpc-startup-dialog-");
+		await using temp = await TempDir.create("rpc-startup-dialog-");
 		const child = await startupDialogRuntime(temp);
 		const stderr = new Response(child.stderr).text();
 		const seen: string[] = [];
@@ -560,7 +565,7 @@ describe("RPC extension UI over a live process", () => {
 	}, 30_000);
 
 	it("rejects a dialog session_start awaits when stdin closes, so the process still exits", async () => {
-		await using temp = await TempDir.create("@rpc-startup-dialog-eof-");
+		await using temp = await TempDir.create("rpc-startup-dialog-eof-");
 		const child = await startupDialogRuntime(temp);
 		const stderr = new Response(child.stderr).text();
 		for await (const frame of readJsonl<unknown>(child.stdout)) {
@@ -574,7 +579,7 @@ describe("RPC extension UI over a live process", () => {
 	}, 30_000);
 
 	it("rejects secret login input, completes ordinary OAuth input, and logs the stored account out", async () => {
-		await using temp = await TempDir.create("@rpc-login-");
+		await using temp = await TempDir.create("rpc-login-");
 		const extensionPath = temp.join("login.mjs");
 		await Bun.write(
 			extensionPath,
@@ -703,7 +708,7 @@ export default function(pi) {
 	it.skipIf(process.platform === "win32")(
 		"reports why Antigravity CLI cannot log in over RPC",
 		async () => {
-			await using temp = await TempDir.create("@rpc-agy-login-");
+			await using temp = await TempDir.create("rpc-agy-login-");
 			const agy = temp.join("agy");
 			const clientId = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com";
 			const url = `https://accounts.google.com/o/oauth2/auth?client_id=${clientId}`;
@@ -1352,9 +1357,16 @@ describe("RPC form dialog", () => {
 		expect(JSON.stringify((await result)?.data)).toBe(json);
 	});
 
-	it("fails a form too large for one frame without sending a truncated copy", async () => {
+	it.each([
+		["already too large raw", `<img src="data:image/png;base64,${"A".repeat(FRAME_LIMIT)}">`],
+		// 750 KB raw, 1.5 MB once every U+2028 is written as `\u2028`.
+		["too large only once its line separators are escaped", `<p>${"\u2028".repeat(250_000)}</p>`],
+	])("fails a form %s without sending a truncated copy", async (_case, body) => {
 		const dialog = dialogHarness();
-		const html = `<form><img src="data:image/png;base64,${"A".repeat(FRAME_LIMIT)}"><input type="text" name="owner" required></form>`;
+		dialog.output.mockImplementation(() => {
+			throw new Error("form frame sent");
+		});
+		const html = `<form>${body}<input type="text" name="owner" required></form>`;
 		await expect(requestRpcFormDialog(dialog.pendingRequests, dialog.output, FRAME_LIMIT, html)).rejects.toThrow(
 			"too large",
 		);

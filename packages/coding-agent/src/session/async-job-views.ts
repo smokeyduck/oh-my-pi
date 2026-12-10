@@ -4,7 +4,7 @@
  * the main thread's mirror of a worker-homed session, which scopes the same
  * root manager to the child's agent id.
  */
-import type { AsyncJob, AsyncJobManagerApi } from "../async";
+import { type AsyncJob, type AsyncJobManagerApi, agentProgress } from "../async";
 import type { JobWidgetRegistry } from "../job-widgets/types";
 import { AgentRegistry } from "../registry/agent-registry";
 import { nativeShellStreams } from "../tools/shell-steps";
@@ -27,6 +27,10 @@ function jobSnapshotItem(
 	options?: AsyncJobSnapshotOptions,
 ): AsyncJobSnapshotItem {
 	const widget = widgets?.view(job);
+	const completionPercent =
+		job.type === "task" && job.status === "running"
+			? agentProgress(job.latestDetails, job.agentId ?? job.id)?.completionPercent
+			: undefined;
 	return {
 		id: job.id,
 		type: job.type,
@@ -49,6 +53,7 @@ function jobSnapshotItem(
 				}
 			: {}),
 		...(widget ? { widget } : {}),
+		...(typeof completionPercent === "number" && Number.isFinite(completionPercent) ? { completionPercent } : {}),
 	};
 }
 

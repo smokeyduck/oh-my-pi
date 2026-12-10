@@ -23,7 +23,7 @@ import { loadAllMCPConfigs } from "../../mcp/config";
 import { readMCPConfigFile, removeMCPServer, setMcpServerEnabled } from "../../mcp/config-writer";
 import { serializeMcpReload } from "../../mcp/reload";
 import type { AgentSession } from "../../session/agent-session";
-import { cfgDisabledExtensions } from "../../extensibility/settings";
+import { cfgDisabledExtensionList, cfgDisabledExtensions } from "../../extensibility/settings";
 import { cfgMcpAllowedServers, cfgMcpEnableProjectConfig } from "../../mcp/settings";
 import { resolveMCPTransformContext } from "../../mcp/transforms";
 import { buildRpcSkillsResult, createDomainMarketplaceManager } from "./rpc-domains";
@@ -41,12 +41,9 @@ async function persistDisabledExtensionsToggle(
 	enabled: boolean,
 ): Promise<boolean> {
 	const settings = session.settings;
-	const disabled = [...cfgDisabledExtensions.get(settings)];
-	const index = disabled.indexOf(extensionId);
-	if (enabled === (index === -1)) return false;
-	if (enabled) disabled.splice(index, 1);
-	else disabled.push(extensionId);
-	cfgDisabledExtensions.set(settings, disabled);
+	const disabled = cfgDisabledExtensions.get(settings);
+	if (enabled === !disabled.includes(extensionId)) return false;
+	cfgDisabledExtensionList.setMember(settings, extensionId, { member: !enabled });
 	await settings.flush();
 	return true;
 }

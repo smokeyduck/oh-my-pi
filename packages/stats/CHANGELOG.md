@@ -5,6 +5,12 @@
 ### Fixed
 
 - The overview and per-model cache hit rates count cache writes in the total prompt size.
+## [19.4.10] - 2026-12-09
+
+### Fixed
+
+- Fixed an issue where local artifact checkouts with many symlinks or symlink loops could cause `omp stats` to use excessive resources or omit project usage during full syncs and live updates ([#22304](https://github.com/can1357/oh-my-pi/pull/22304) by [@koeria](https://github.com/koeria)).
+
 ## [19.4.1] - 2026-12-01
 
 ### Fixed

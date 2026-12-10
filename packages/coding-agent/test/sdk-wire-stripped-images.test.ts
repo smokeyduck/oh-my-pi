@@ -95,7 +95,7 @@ describe("session image recovery", () => {
 	it("describes current-turn and history prompt images for a text-only model", async () => {
 		const textOnly = testModel({ id: "coding-max" });
 		const vision = testModel({ id: "vision", input: ["text", "image"] });
-		await using kit = new LeanSessionKit("@pi-wire-described-images-", { keys: ["test"] });
+		await using kit = new LeanSessionKit("pi-wire-described-images-", { keys: ["test"] });
 		vi.spyOn(kit.modelRegistry, "getAvailable").mockReturnValue([textOnly, vision]);
 		const bodies: string[] = [];
 		vi.spyOn(globalThis, "fetch").mockImplementation(

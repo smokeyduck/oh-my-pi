@@ -1,7 +1,7 @@
 import { isRecord } from "@oh-my-pi/pi-utils";
 import type { AnySetting } from "../config/registry";
 import type { Settings } from "../config/settings";
-import { DEFAULT_COMPACTION_METHOD_ORDER, resolveCompactionMethodOrder } from "./compaction-methods";
+import { DEFAULT_COMPACTION_METHOD_ORDER, resolveCompactionMethodOrder } from "./compaction";
 import {
 	cfgCompactionEnabled,
 	cfgCompactionExperimentalContextManagement,

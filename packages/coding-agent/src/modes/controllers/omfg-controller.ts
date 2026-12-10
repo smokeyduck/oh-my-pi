@@ -53,7 +53,8 @@ type OmfgContext = Pick<
 	| "showHookConfirm"
 	| "showHookSelector"
 	| "showHookInput"
-> & Partial<Pick<InteractiveModeContext, "shell">>;
+> &
+	Partial<Pick<InteractiveModeContext, "shell">>;
 
 type OmfgPanelResult = {
 	state: OmfgWork | OmfgEnd;
@@ -118,9 +119,7 @@ export class OmfgController {
 		void request.run;
 	}
 
-	async startAndWait(
-		complaint: string,
-	): Promise<OmfgPanelResult | { state: "saved"; savedPath: string } | undefined> {
+	async startAndWait(complaint: string): Promise<OmfgPanelResult | { state: "saved"; savedPath: string } | undefined> {
 		await this.start(complaint);
 		const request = this.#activeRequest;
 		if (!request?.run) return undefined;
@@ -271,6 +270,8 @@ export class OmfgController {
 				const amendment = await this.ctx.showHookInput(
 					"Amend TTSR rule",
 					"e.g. Make it specific to Ruby string eval in tool:write(*.rb)",
+					undefined,
+					{ kind: "user" },
 				);
 				if (!this.#isActiveRequest(request)) return { kind: "aborted" };
 				const feedback = amendment?.trim();
@@ -344,7 +345,7 @@ export class OmfgController {
 			request.abortController.abort();
 		}
 		request.panel.close();
-		this.ctx.shell?.dock.slot("omfg").clear();
+		this.ctx.shell?.dismissDock("omfg");
 	}
 
 	#isActiveRequest(request: OmfgRequest): boolean {

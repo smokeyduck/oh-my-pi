@@ -22,6 +22,7 @@ import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import {
 	cfgCompactionEnabled,
 	cfgCompactionHandoffSaveToDisk,
+	cfgCompactionIdleMethodOrder,
 	cfgCompactionMethodOrder,
 } from "@oh-my-pi/pi-coding-agent/session/context-settings";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
@@ -210,7 +211,7 @@ describe("AgentSession handoff", () => {
 	const countEvents = (eventType: AgentSessionEvent["type"]) => events.filter(e => e.type === eventType).length;
 
 	beforeAll(async () => {
-		sharedDir = TempDir.createSync("@pi-handoff-shared-");
+		sharedDir = TempDir.createSync("pi-handoff-shared-");
 		authStorage = await AuthStorage.create(path.join(sharedDir.path(), "testauth.db"));
 		authStorage.keys.setRuntime("anthropic", "test-key");
 		authStorage.keys.setRuntime("openai", "test-key");
@@ -224,7 +225,7 @@ describe("AgentSession handoff", () => {
 	});
 
 	beforeEach(() => {
-		tempDir = TempDir.createSync("@pi-handoff-");
+		tempDir = TempDir.createSync("pi-handoff-");
 		sessionManager = SessionManager.create(tempDir.path(), tempDir.path());
 		obfuscator = new SecretObfuscator([{ type: "plain", content: HANDOFF_SECRET }]);
 		build();
@@ -522,6 +523,7 @@ describe("AgentSession handoff", () => {
 
 		it("advances from auto snapcompact to soft compaction", async () => {
 			cfgCompactionMethodOrder.set(session.settings, ["snapcompact", "soft"]);
+			cfgCompactionIdleMethodOrder.set(session.settings, ["snapcompact", "soft"]);
 			const compactSpy = mockCompact("compacted");
 
 			await session.runIdleCompaction();
@@ -549,7 +551,7 @@ describe("AgentSession handoff", () => {
 			const promptCacheKey = "inherited-parent-cache";
 			await rebuild({
 				agent: { promptCacheKey },
-				settings: { "compaction.methodOrder": ["soft"] },
+				settings: { "compaction.methodOrder": ["soft"], "compaction.idleMethodOrder": ["soft"] },
 				extension: pi => {
 					pi.on("session.compacting", () => ({
 						preserveData: {
@@ -729,7 +731,9 @@ describe("AgentSession handoff", () => {
 			"remote",
 			"snapcompact",
 			"handoff",
+			"spotlight",
 			"shake",
+			"smolscan",
 			"soft",
 		]);
 		expect(session.autoCompactionEnabled).toBe(true);
@@ -804,6 +808,7 @@ describe("AgentSession handoff", () => {
 	it("saves auto-handoff but not manual handoff when artifact writing is enabled", async () => {
 		cfgCompactionHandoffSaveToDisk.set(session.settings, true);
 		cfgCompactionMethodOrder.set(session.settings, ["handoff"]);
+		cfgCompactionIdleMethodOrder.set(session.settings, ["handoff"]);
 		const artifacts = { cwd: tempDir.path(), absolute: true };
 		mockHandoff();
 
@@ -865,7 +870,11 @@ describe("AgentSession handoff", () => {
 		await rebuild({
 			// Room for the base request, not for the oversized history below.
 			agent: { initialState: { model: { ...model, contextWindow: 16_384, maxTokens: 128 } } },
-			settings: { "compaction.methodOrder": ["handoff", "soft"], "contextPromotion.enabled": false },
+			settings: {
+				"compaction.methodOrder": ["handoff", "soft"],
+				"compaction.idleMethodOrder": ["handoff", "soft"],
+				"contextPromotion.enabled": false,
+			},
 			config: { sideStreamFn },
 		});
 		sessionManager.appendMessage(userMessage("unreadable native history ".repeat(6000)));
@@ -883,6 +892,7 @@ describe("AgentSession handoff", () => {
 
 	it("falls back from malformed auto-handoff to soft compaction", async () => {
 		cfgCompactionMethodOrder.set(session.settings, ["handoff", "soft"]);
+		cfgCompactionIdleMethodOrder.set(session.settings, ["handoff", "soft"]);
 		cfgCompactionHandoffSaveToDisk.set(session.settings, true);
 		mockHandoff("Let me find where the message was created.");
 		mockPreparation({ messagesToSummarize: [{ role: "user", content: "original goal", timestamp: 1 }] });
@@ -918,6 +928,7 @@ describe("AgentSession handoff", () => {
 			await rebuild({
 				settings: {
 					"compaction.methodOrder": ["handoff", "soft"],
+					"compaction.idleMethodOrder": ["handoff", "soft"],
 					// A real 50ms deadline: `AbortSignal.timeout` is not driven by fake timers.
 					"compaction.handoffTimeoutSeconds": 0.05,
 				},

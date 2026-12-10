@@ -86,6 +86,28 @@ export function buildEffortInlineHint(runtime: TuiSlashCommandRuntime): (argumen
 		)(argumentText);
 }
 
+/** getArgumentCompletions for `/compact <mode>`: Spotlight requires the session's Stencil account. */
+export function buildCompactArgumentCompletions(
+	modes: SubcommandDef[],
+	runtime: TuiSlashCommandRuntime,
+): (argumentPrefix: string) => AutocompleteItem[] | null {
+	return argumentPrefix =>
+		buildArgumentCompletions(
+			runtime.ctx.session.offersSpotlightCompaction() ? modes : modes.filter(mode => mode.name !== "spotlight"),
+		)(argumentPrefix);
+}
+
+/** getInlineHint for `/compact <mode>` from the same modes as the dropdown. */
+export function buildCompactInlineHint(
+	modes: SubcommandDef[],
+	runtime: TuiSlashCommandRuntime,
+): (argumentText: string) => string | null {
+	return argumentText =>
+		buildSubcommandInlineHint(
+			runtime.ctx.session.offersSpotlightCompaction() ? modes : modes.filter(mode => mode.name !== "spotlight"),
+		)(argumentText);
+}
+
 /** /mcp subcommands whose argument is a server name (per their `usage: "<name>..."`). */
 export const MCP_SERVER_NAME_SUBCOMMANDS: Readonly<Record<string, true>> = {
 	enable: true,

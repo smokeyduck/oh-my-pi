@@ -30,6 +30,14 @@ def _omp_warm():
 
     if sys.version_info < (3, 10) or sys.implementation.name != "cpython":
         return
+
+    def descriptors():
+        return {
+            int(fd) for fd in os.listdir("/proc/self/fd")
+            if os.path.exists("/proc/self/fd/" + fd)
+        }
+
+    original_fds = descriptors() if sys.platform.startswith("linux") else None
     import _socket
     import ctypes
     import fcntl
@@ -51,6 +59,13 @@ def _omp_warm():
             __import__(name)
         except Exception:
             pass
+
+    # Some libffi builds keep a descriptor after importing ctypes (CPython
+    # gh-135893). It belongs to libffi: closing it can break C callbacks.
+    # Re-exec the job instead, retaining its pid and only its own descriptors.
+    bootstrap_fds = descriptors() - original_fds if original_fds is not None else set()
+    for fd in bootstrap_fds:
+        os.set_inheritable(fd, False)
 
     # What the job's sys.path[0] could shadow: modules a fresh interpreter
     # would import only after that entry exists.
@@ -409,6 +424,20 @@ def _omp_warm():
         del environb[pad]
         for name, value in env:
             environb[name] = value
+        if bootstrap_fds:
+            restart_env = dict(pair.split(b"=", 1) for pair in strings.split(b"\0") if b"=" in pair)
+            del restart_env[pad]
+            restart_env.update(env)
+            variables = b"".join(name + b"=" + value + b"\0" for name, value in env)
+            if len(variables) > pad_span or not retitle(words[:1] + job_words[1:]):
+                return None
+            ctypes.memmove(pad_at, variables.ljust(pad_span, b"\0"), pad_span)
+            rename(comm.value if comm is not None else None)
+
+            def restart():
+                os.execve(sys.executable, [program] + [os.fsdecode(word) for word in job_words[1:]], restart_env)
+
+            return restart
         # The agent's PYTHONUNBUFFERED (`host/python.rs`) is the job's alone:
         # what the job starts inherits nothing. The touch hook's
         # sitecustomize leaves it to this point.

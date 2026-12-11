@@ -37,6 +37,10 @@
 //! interactive interpreter), a program directory shadowing a module it
 //! preloaded, an import directory changed since it started (an install),
 //! arguments larger than its argument area.
+//! A Linux bootstrap whose preloads open extra descriptors re-execs the
+//! job on `G`, preserving its pid and descriptors but not interpreter state.
+//! In particular, libffi can retain a descriptor when ctypes is imported;
+//! closing it behind libffi's back would break later C callbacks.
 //!
 //! **Not served** (the ordinary spawn): a program not named like `python3`, or
 //! a script (a pyenv shim), interpreter options a spare cannot share (`-i`,

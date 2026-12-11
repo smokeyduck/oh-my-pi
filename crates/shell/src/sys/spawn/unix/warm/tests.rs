@@ -207,6 +207,15 @@ fn a_spare_runs_every_kind_of_program_as_a_fresh_interpreter() {
 		Case { args: &["-c", "import os; os.write(3, b'three')"], fd3: true, ..Case::default() },
 		Case { args: &["-c", "    print('indented')\n    print('command')"], ..Case::default() },
 		Case { args: &["fail.py"], ..Case::default() },
+		Case {
+			args: &[
+				"-c",
+				"import ctypes, os; callback = ctypes.CFUNCTYPE(ctypes.c_int)(lambda: 42); \
+				 print(callback()); os.write(3, b'three')",
+			],
+			fd3: true,
+			..Case::default()
+		},
 		Case { args: &["bye.py"], ..Case::default() },
 		Case { args: &["-c", "raise SystemExit('message')"], ..Case::default() },
 		Case { args: &["missing.py"], ..Case::default() },
